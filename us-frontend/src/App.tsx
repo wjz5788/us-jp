@@ -35,8 +35,10 @@ import { NewVerificationFlowPage } from './pages/NewVerificationFlow';
 import { PaymentSuccessPage } from './pages/PaymentSuccess';
 import { OrderDetailPage } from './pages/OrderDetail';
 import { LiquidationClaimPage } from './pages/LiquidationClaim';
+import { DirectCheckoutTestPage } from './pages/DirectCheckoutTest';
 
 import { ClaimVerificationPage } from './pages/ClaimVerificationPage';
+import { CompletePurchaseFlowPage } from './pages/CompletePurchaseFlow';
 
 /**
  * 路由配置数组
@@ -47,6 +49,7 @@ const routes: RouteDefinition[] = [
   Route({ path: '/quote-demo', element: { id: 'quote-demo', label: { zh: 'Quote Demo', en: 'Quote Demo' }, component: QuoteDemo } }),
   Route({ path: '/verification-demo', element: { id: 'verification-demo', label: { zh: 'Verification Demo', en: 'Verification Demo' }, component: VerificationDemoPage } }),
   Route({ path: '/test-flow', element: { id: 'test-flow', label: { zh: '测试流程', en: 'Test Flow' }, component: TestFlowPage } }),
+  Route({ path: '/complete-purchase', element: { id: 'complete-purchase', label: { zh: '完整购买流程', en: 'Complete Purchase' }, component: CompletePurchaseFlowPage } }),
   Route({ path: '/admin/verify-claims', element: { id: 'admin-verify-claims', label: { zh: '理赔审核', en: 'Claim Verification' }, component: ClaimVerificationPage } }),
   Route({ path: '/products', element: { id: 'products', label: { zh: 'Products', en: 'Products' }, component: ProductsPage } }),
   Route({ path: '/product/:id', element: { id: 'product-detail', label: { zh: 'Product Detail', en: 'Product Detail' }, component: ProductDetailPage } }),
@@ -63,6 +66,7 @@ const routes: RouteDefinition[] = [
   Route({ path: '/pl-flow', element: { id: 'pl-flow', label: { zh: 'PL Flow', en: 'PL Flow' }, component: PLFlow } }),
   Route({ path: '/settings', element: { id: 'settings', label: { zh: 'Settings', en: 'Settings' }, component: Settings } }),
   Route({ path: '/new-verification-flow', element: { id: 'new-verification-flow', label: { zh: '新验证流程', en: 'New Verification Flow' }, component: NewVerificationFlowPage } }),
+  Route({ path: '/direct-checkout', element: { id: 'direct-checkout', label: { zh: 'USDC直付', en: 'Direct Checkout' }, component: DirectCheckoutTestPage } }),
 ];
 
 /**
@@ -101,7 +105,7 @@ export default function App() {
             <nav className="flex items-center justify-between">
               <div className="flex space-x-6">
                 {/* 主要导航链接 */}
-                {routes.filter(r => r.id !== 'settings' && r.id !== 'new-user-verification' && r.id !== 'new-verification-flow' && r.id !== 'order-detail' && r.id !== 'payment-success' && r.id !== 'liquidation-claim').map((r) => (
+                {routes.filter(r => r.id !== 'settings' && r.id !== 'new-user-verification' && r.id !== 'new-verification-flow' && r.id !== 'order-detail' && r.id !== 'payment-success' && r.id !== 'liquidation-claim' && r.id !== 'complete-purchase').map((r) => (
                   <a
                     key={r.id}
                     href={r.path}
@@ -113,6 +117,14 @@ export default function App() {
                   </a>
                 ))}
                 {/* 特殊导航链接 */}
+                <a
+                  href="/complete-purchase"
+                  className={`text-sm font-medium transition-colors hover:text-white ${
+                    path === '/complete-purchase' ? 'text-white' : 'text-slate-400'
+                  }`}
+                >
+                  完整购买流程
+                </a>
                 <a
                   href="/new-verification-flow"
                   className={`text-sm font-medium transition-colors hover:text-white ${
@@ -144,6 +156,14 @@ export default function App() {
                   }`}
                 >
                   Settings
+                </a>
+                <a
+                  href="/direct-checkout"
+                  className={`text-sm font-medium transition-colors hover:text-white ${
+                    path === '/direct-checkout' ? 'text-white' : 'text-slate-400'
+                  }`}
+                >
+                  USDC Checkout
                 </a>
               </div>
               {/* 钱包连接导航 */}

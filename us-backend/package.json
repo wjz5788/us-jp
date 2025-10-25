@@ -1,32 +1,26 @@
 {
-  "//": "==============================================================================",
-  "//": "后端项目配置文件 - US Backend Package Configuration",
-  "//": "文件: package.json",
-  "//": "作者: LiqPass Team",
-  "//": "描述: LiqPass保险平台美国后端服务配置",
-  "//": "==============================================================================",
   "name": "us-backend",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node src/server.js",           // 生产环境启动命令
-    "dev": "node --watch src/server.js",     // 开发环境启动命令（监听文件变化）
-    "test": "jest",                          // 运行测试套件
-    "test:watch": "jest --watch",             // 监听模式运行测试
-    "test:coverage": "jest --coverage"        // 运行测试并生成覆盖率报告
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage"
   },
   "dependencies": {
-    "better-sqlite3": "^11.1.2",              // SQLite数据库驱动
-    "ccxt": "^4.3.45",                        // 加密货币交易所API统一接口
-    "cors": "^2.8.5",                         // 跨域资源共享中间件
-    "dotenv": "^16.4.5",                      // 环境变量加载工具
-    "ethers": "^6.13.1",                      // 以太坊区块链交互库
-    "express": "^4.19.2",                     // Web服务器框架
-    "node-fetch": "^3.3.2"                    // HTTP请求库
+    "better-sqlite3": "^11.1.2",
+    "ccxt": "^4.3.45",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "ethers": "^6.13.1",
+    "express": "^4.19.2",
+    "node-fetch": "^3.3.2"
   },
   "devDependencies": {
-    "jest": "^30.2.0",                        // JavaScript测试框架
-    "supertest": "^7.1.4"                     // HTTP断言测试库
+    "jest": "^30.2.0",
+    "supertest": "^7.1.4"
   }
 }

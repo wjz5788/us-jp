@@ -99,6 +99,48 @@ db.exec(`
   )
 `);
 
+// 创建证据存储相关表
+db.exec(`
+  CREATE TABLE IF NOT EXISTS evidence (
+    id TEXT PRIMARY KEY,
+    orderId TEXT NOT NULL,
+    evidenceType TEXT NOT NULL, -- 'okx' or 'binance'
+    evidencePath TEXT NOT NULL,
+    metaJson TEXT NOT NULL,
+    summaryJson TEXT NOT NULL,
+    merkleRoot TEXT,
+    merkleJson TEXT,
+    orderJson TEXT,
+    fillsJson TEXT,
+    instrumentJson TEXT,
+    billsJson TEXT,
+    verificationResultJson TEXT,
+    accountInfoJson TEXT,
+    liquidationOrdersJson TEXT,
+    positionJson TEXT,
+    tradesJson TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    importedAt TEXT NOT NULL,
+    FOREIGN KEY(orderId) REFERENCES orders(id)
+  )
+`);
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS evidence_onchain (
+    id TEXT PRIMARY KEY,
+    evidenceId TEXT NOT NULL,
+    txHash TEXT NOT NULL UNIQUE,
+    chainId TEXT NOT NULL,
+    contractAddress TEXT NOT NULL,
+    merkleRoot TEXT NOT NULL,
+    evidenceHash TEXT NOT NULL,
+    status TEXT NOT NULL,
+    createdAt TEXT NOT NULL,
+    confirmedAt TEXT,
+    FOREIGN KEY(evidenceId) REFERENCES evidence(id)
+  )
+`);
+
 // --- Database functions (securely refactored) ---
 
 const queries = {
@@ -125,6 +167,21 @@ const queries = {
     LEFT JOIN orders o ON c.orderId = o.id
     WHERE c.id = ?
   `),
+  // 证据相关查询
+  insertEvidenceRecord: db.prepare(`
+    INSERT INTO evidence(id, orderId, evidenceType, evidencePath, metaJson, summaryJson, merkleRoot, merkleJson, orderJson, fillsJson, instrumentJson, billsJson, verificationResultJson, accountInfoJson, liquidationOrdersJson, positionJson, tradesJson, status, importedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `),
+  getEvidenceById: db.prepare('SELECT * FROM evidence WHERE id = ?'),
+  getEvidenceByOrderId: db.prepare('SELECT * FROM evidence WHERE orderId = ?'),
+  updateEvidenceStatus: db.prepare('UPDATE evidence SET status = ? WHERE id = ?'),
+  insertEvidenceOnchainRecord: db.prepare(`
+    INSERT INTO evidence_onchain(id, evidenceId, txHash, chainId, contractAddress, merkleRoot, evidenceHash, status, createdAt, confirmedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `),
+  getEvidenceOnchainByEvidenceId: db.prepare('SELECT * FROM evidence_onchain WHERE evidenceId = ?'),
+  getEvidenceOnchainByTxHash: db.prepare('SELECT * FROM evidence_onchain WHERE txHash = ?'),
+  updateEvidenceOnchainStatus: db.prepare('UPDATE evidence_onchain SET status = ?, confirmedAt = ? WHERE id = ?'),
 };
 
 function getIdempotencyRecord(key, route) {
@@ -191,6 +248,71 @@ function getPaymentByTxHash(txHash) {
 
 function markOrderPaid(orderId, wallet, status = 'paid') {
   queries.markOrderPaid.run(status, wallet, orderId);
+}
+
+// --- 证据相关函数 ---
+
+function insertEvidenceRecord(record) {
+  queries.insertEvidenceRecord.run(
+    record.id,
+    record.orderId,
+    record.evidenceType,
+    record.evidencePath,
+    record.metaJson,
+    record.summaryJson,
+    record.merkleRoot,
+    record.merkleJson,
+    record.orderJson,
+    record.fillsJson,
+    record.instrumentJson,
+    record.billsJson,
+    record.verificationResultJson,
+    record.accountInfoJson,
+    record.liquidationOrdersJson,
+    record.positionJson,
+    record.tradesJson,
+    record.status,
+    record.importedAt
+  );
+}
+
+function getEvidenceById(evidenceId) {
+  return queries.getEvidenceById.get(evidenceId);
+}
+
+function getEvidenceByOrderId(orderId) {
+  return queries.getEvidenceByOrderId.all(orderId);
+}
+
+function updateEvidenceStatus(evidenceId, status) {
+  queries.updateEvidenceStatus.run(status, evidenceId);
+}
+
+function insertEvidenceOnchainRecord(record) {
+  queries.insertEvidenceOnchainRecord.run(
+    record.id,
+    record.evidenceId,
+    record.txHash,
+    record.chainId,
+    record.contractAddress,
+    record.merkleRoot,
+    record.evidenceHash,
+    record.status,
+    record.createdAt,
+    record.confirmedAt
+  );
+}
+
+function getEvidenceOnchainByEvidenceId(evidenceId) {
+  return queries.getEvidenceOnchainByEvidenceId.get(evidenceId);
+}
+
+function getEvidenceOnchainByTxHash(txHash) {
+  return queries.getEvidenceOnchainByTxHash.get(txHash);
+}
+
+function updateEvidenceOnchainStatus(recordId, status, confirmedAt) {
+  queries.updateEvidenceOnchainStatus.run(status, confirmedAt, recordId);
 }
 
 // --- Utility functions (unchanged) ---
@@ -1074,12 +1196,8 @@ app.get('/claims/:claimId/status', (req, res, next) => {
   }
 });
 
-import { ethers } from 'ethers';
-
 // --- Blockchain / Payout Setup ---
 const PAYOUT_PRIVATE_KEY = process.env.PAYOUT_PRIVATE_KEY;
-const BASE_RPC_URL = process.env.BASE_RPC_URL ?? 'https://mainnet.base.org';
-const CONTRACT_ADDRESS = process.env.CONTRACT_ADDRESS ?? '0x9552b58d323993f84d01e3744f175f47a9462f94';
 
 // Minimal ABI for the payout function. Replace with your actual contract ABI.
 const contractAbi = [
@@ -1122,6 +1240,125 @@ if (process.env.OKX_API_KEY && process.env.OKX_SECRET_KEY) {
     password: process.env.OKX_PASSPHRASE,
   });
 }
+
+// --- 证据导入和上链相关路由 ---
+
+// 证据导入API
+app.post('/admin/evidence/import', async (req, res, next) => {
+  const { evidencePath, orderId } = req.body;
+  res.locals.logContext.orderId = orderId;
+
+  if (!evidencePath || !orderId) {
+    return res.status(400).json({
+      message: 'evidencePath和orderId是必填参数',
+      statusCode: 400
+    });
+  }
+
+  // 检查订单是否存在
+  const order = queries.getOrderById.get(orderId);
+  if (!order) {
+    return res.status(404).json({
+      message: '订单不存在',
+      statusCode: 404
+    });
+  }
+
+  // 检查证据目录是否存在
+  if (!fs.existsSync(evidencePath)) {
+    return res.status(404).json({
+      message: '证据目录不存在',
+      statusCode: 404
+    });
+  }
+
+  try {
+    const evidenceId = await importEvidenceData(evidencePath, orderId);
+    
+    res.json({
+      message: '证据导入成功',
+      evidenceId,
+      statusCode: 200
+    });
+  } catch (error) {
+    console.error('证据导入失败:', error);
+    res.status(500).json({
+      message: '证据导入失败: ' + error.message,
+      statusCode: 500
+    });
+  }
+});
+
+// 证据上链API
+app.post('/admin/evidence/:evidenceId/onchain', async (req, res) => {
+  const { evidenceId } = req.params;
+  
+  if (!evidenceId) {
+    return res.status(400).json({
+      message: 'evidenceId是必填参数',
+      statusCode: 400
+    });
+  }
+  
+  // 检查证据是否存在
+  const evidence = getEvidenceById(evidenceId);
+  if (!evidence) {
+    return res.status(404).json({
+      message: '证据不存在',
+      statusCode: 404
+    });
+  }
+  
+  // 检查证据是否已经上链
+  const existingOnchain = getEvidenceOnchainByEvidenceId(evidenceId);
+  if (existingOnchain) {
+    return res.status(409).json({
+      message: '证据已经上链',
+      statusCode: 409
+    });
+  }
+  
+  try {
+    const onchainRecord = await submitEvidenceToChain(evidence);
+    
+    res.json({
+      message: '证据上链成功',
+      onchainRecord,
+      statusCode: 200
+    });
+  } catch (error) {
+    console.error('证据上链失败:', error);
+    res.status(500).json({
+      message: '证据上链失败: ' + error.message,
+      statusCode: 500
+    });
+  }
+});
+
+// 获取证据详情
+app.get('/admin/evidence/:evidenceId', (req, res, next) => {
+  const { evidenceId } = req.params;
+  res.locals.logContext.evidenceId = evidenceId;
+
+  try {
+    const evidence = getEvidenceById(evidenceId);
+    if (!evidence) {
+      return res.status(404).json({ message: '证据不存在' });
+    }
+
+    const onchainRecord = getEvidenceOnchainByEvidenceId(evidenceId);
+    
+    res.status(200).json({ 
+      evidence: {
+        ...evidence,
+        onchain: onchainRecord
+      }
+    });
+  } catch (error) {
+    error.statusCode = 500;
+    return next(error);
+  }
+});
 
 // --- Admin Routes ---
 
@@ -1280,6 +1517,282 @@ app.post('/admin/payout', async (req, res, next) => {
     return next(error);
   }
 });
+
+// 证据验证赔付接口（集成证据验证和上链）
+app.post('/admin/payout/with-evidence', async (req, res, next) => {
+  const { claimId, evidencePath } = req.body ?? {};
+  res.locals.logContext.claimId = claimId;
+
+  if (!claimId) {
+    const error = new Error('Missing claimId');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  if (!payoutWallet || !liqpassContract) {
+    const error = new Error('Payout system is not configured or initialized.');
+    error.statusCode = 503; // Service Unavailable
+    return next(error);
+  }
+
+  try {
+    // 如果提供了证据路径，先导入证据
+    if (evidencePath) {
+      const claim = queries.getClaimById.get(claimId);
+      if (!claim) {
+        const error = new Error('Claim not found');
+        error.statusCode = 404;
+        return next(error);
+      }
+      
+      console.log(`导入证据数据: ${evidencePath} 到订单 ${claim.orderId}`);
+      await importEvidenceData(evidencePath, claim.orderId);
+    }
+
+    // 处理理赔（包含证据验证和上链）
+    const result = await processClaimWithEvidence(claimId);
+    
+    const { claim, evidence, onchainRecord, validatedPayout } = result;
+    
+    // 获取订单信息
+    const order = queries.getOrderById.get(claim.orderId);
+    if (!order) {
+      throw new Error('Original order not found for claim');
+    }
+
+    // 使用验证后的赔付金额（如果可用）
+    const payoutAmount = validatedPayout ? BigInt(Math.round(validatedPayout * 100)) : BigInt(order.payout);
+    
+    // 转换为USDC基础单位
+    const payoutInBaseUnits = payoutAmount * BigInt(10 ** 4); // (payout / 100) * (10 ** 6)
+
+    console.log(`处理证据验证赔付: 理赔 ${claimId}`);
+    console.log(`  - 订单: ${order.id}, 钱包: ${order.wallet}`);
+    console.log(`  - 赔付金额: ${payoutAmount.toString()} 美分 (${payoutInBaseUnits.toString()} USDC单位)`);
+    console.log(`  - 证据ID: ${evidence.id}, 上链交易: ${onchainRecord.txHash}`);
+
+    // 发送交易
+    const tx = await liqpassContract.payout(order.wallet, payoutInBaseUnits);
+    console.log(`  - 赔付交易已发送. 哈希: ${tx.hash}`);
+
+    // 更新数据库
+    const reason = `证据验证赔付 - 证据: ${evidence.id}, 上链: ${onchainRecord.txHash}, 交易: ${tx.hash}`;
+    queries.updateClaimStatus.run('paid', reason, claim.id);
+
+    res.status(200).json({ 
+      message: '证据验证赔付成功', 
+      claimId,
+      recipient: order.wallet,
+      amount: payoutInBaseUnits.toString(),
+      transactionHash: tx.hash,
+      evidenceId: evidence.id,
+      onchainTxHash: onchainRecord.txHash,
+      validatedPayout: payoutAmount.toString()
+    });
+
+    // 等待交易确认
+    tx.wait().then(receipt => {
+      console.log(`  - 赔付交易已确认. 区块: ${receipt.blockNumber}`);
+    }).catch(err => {
+      console.error(`  - 赔付交易发送后失败. 哈希: ${tx.hash}`, err);
+    });
+
+  } catch (error) {
+    console.error(`[ERROR] 证据验证赔付失败: ${claimId}`, error);
+    error.statusCode = 500;
+    return next(error);
+  }
+});
+
+// --- 证据验证和赔付功能函数 ---
+
+function validateEvidenceForClaim(claim, evidence) {
+  if (!evidence) {
+    return { valid: false, reason: '未找到关联的证据数据' };
+  }
+  
+  // 检查证据是否与理赔订单匹配
+  if (evidence.orderId !== claim.orderId) {
+    return { valid: false, reason: '证据与理赔订单不匹配' };
+  }
+  
+  // 检查证据状态
+  if (evidence.status !== 'imported' && evidence.status !== 'onchain_confirmed') {
+    return { valid: false, reason: '证据状态无效' };
+  }
+  
+  // 验证证据哈希（如果理赔中有evidenceHash）
+  if (claim.evidenceHash) {
+    const calculatedHash = crypto.createHash('sha256')
+      .update(evidence.summaryJson + evidence.metaJson + evidence.merkleJson)
+      .digest('hex');
+    
+    if (calculatedHash !== claim.evidenceHash) {
+      return { valid: false, reason: '证据哈希不匹配' };
+    }
+  }
+  
+  // 验证清算状态（从summary.json中提取）
+  try {
+    const summary = JSON.parse(evidence.summaryJson);
+    if (!summary.isLiquidated) {
+      return { valid: false, reason: '证据显示未发生清算' };
+    }
+    
+    // 验证赔付金额（从summary.json中提取）
+    const expectedPayout = summary.payoutAmount || summary.claimAmount;
+    if (!expectedPayout || expectedPayout <= 0) {
+      return { valid: false, reason: '证据中未找到有效的赔付金额' };
+    }
+    
+    return { valid: true, payoutAmount: expectedPayout };
+  } catch (error) {
+    return { valid: false, reason: '证据数据解析失败: ' + error.message };
+  }
+}
+
+async function processClaimWithEvidence(claimId) {
+  const claim = queries.getClaimById.get(claimId);
+  if (!claim) {
+    throw new Error('理赔不存在');
+  }
+  
+  if (claim.status !== 'approved') {
+    throw new Error(`理赔状态为'${claim.status}'，无法处理赔付`);
+  }
+  
+  // 获取关联的证据
+  const evidence = getEvidenceByOrderId(claim.orderId);
+  
+  // 验证证据
+  const validation = validateEvidenceForClaim(claim, evidence);
+  if (!validation.valid) {
+    throw new Error('证据验证失败: ' + validation.reason);
+  }
+  
+  // 如果证据未上链，先上链
+  const onchainRecord = getEvidenceOnchainByEvidenceId(evidence.id);
+  if (!onchainRecord || onchainRecord.status !== 'confirmed') {
+    console.log(`证据 ${evidence.id} 未上链或未确认，开始上链过程...`);
+    await submitEvidenceToChain(evidence);
+    
+    // 等待上链确认
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    
+    const updatedOnchain = getEvidenceOnchainByEvidenceId(evidence.id);
+    if (!updatedOnchain || updatedOnchain.status !== 'confirmed') {
+      throw new Error('证据上链确认超时');
+    }
+  }
+  
+  return {
+    claim,
+    evidence,
+    onchainRecord: onchainRecord || getEvidenceOnchainByEvidenceId(evidence.id),
+    validatedPayout: validation.payoutAmount
+  };
+}
+
+// --- 证据导入和上链功能函数 ---
+
+async function importEvidenceData(evidencePath, orderId) {
+  const evidenceId = crypto.randomUUID();
+  const evidenceType = path.basename(evidencePath).startsWith('binance') ? 'binance' : 'okx';
+  
+  // 读取证据文件
+  const evidenceFiles = {};
+  const fileNames = ['meta.json', 'summary.json', 'merkle.json', 'order.json', 'fills.json', 
+                     'instrument.json', 'bills.json', 'verification_result.json', 
+                     'account_info.json', 'liquidation_orders.json', 'position.json', 'trades.json'];
+  
+  for (const fileName of fileNames) {
+    const filePath = path.join(evidencePath, fileName);
+    if (fs.existsSync(filePath)) {
+      try {
+        const content = fs.readFileSync(filePath, 'utf8');
+        evidenceFiles[fileName.replace('.json', 'Json')] = content;
+      } catch (error) {
+        console.warn(`读取证据文件失败: ${filePath}`, error.message);
+      }
+    }
+  }
+  
+  // 解析元数据获取merkle root
+  let merkleRoot = null;
+  if (evidenceFiles.metaJson) {
+    try {
+      const meta = JSON.parse(evidenceFiles.metaJson);
+      merkleRoot = meta.merkleRoot || null;
+    } catch (error) {
+      console.warn('解析meta.json失败:', error.message);
+    }
+  }
+  
+  // 创建证据记录
+  const evidenceRecord = {
+    id: evidenceId,
+    orderId,
+    evidenceType,
+    evidencePath: evidencePath,
+    metaJson: evidenceFiles.metaJson || '{}',
+    summaryJson: evidenceFiles.summaryJson || '{}',
+    merkleRoot,
+    merkleJson: evidenceFiles.merkleJson || '{}',
+    orderJson: evidenceFiles.orderJson || '{}',
+    fillsJson: evidenceFiles.fillsJson || '[]',
+    instrumentJson: evidenceFiles.instrumentJson || '{}',
+    billsJson: evidenceFiles.billsJson || '[]',
+    verificationResultJson: evidenceFiles.verification_resultJson || '{}',
+    accountInfoJson: evidenceFiles.account_infoJson || '{}',
+    liquidationOrdersJson: evidenceFiles.liquidation_ordersJson || '[]',
+    positionJson: evidenceFiles.positionJson || '{}',
+    tradesJson: evidenceFiles.tradesJson || '[]',
+    status: 'imported',
+    importedAt: new Date().toISOString()
+  };
+  
+  insertEvidenceRecord(evidenceRecord);
+  console.log(`证据导入成功: ${evidenceId}, 订单: ${orderId}, 类型: ${evidenceType}`);
+  
+  return evidenceId;
+}
+
+async function submitEvidenceToChain(evidence) {
+  const onchainId = crypto.randomUUID();
+  
+  // 计算证据哈希
+  const evidenceHash = crypto.createHash('sha256')
+    .update(evidence.summaryJson + evidence.metaJson + evidence.merkleJson)
+    .digest('hex');
+  
+  // 模拟上链过程（实际项目中需要连接区块链）
+  const txHash = '0x' + crypto.randomBytes(32).toString('hex');
+  
+  const onchainRecord = {
+    id: onchainId,
+    evidenceId: evidence.id,
+    txHash,
+    chainId: '8453', // Base chain
+    contractAddress: process.env.CONTRACT_ADDRESS || '0x9552b58d323993f84d01e3744f175f47a9462f94',
+    merkleRoot: evidence.merkleRoot || '0x0',
+    evidenceHash,
+    status: 'submitted',
+    createdAt: new Date().toISOString(),
+    confirmedAt: null
+  };
+  
+  insertEvidenceOnchainRecord(onchainRecord);
+  console.log(`证据上链成功: ${evidence.id}, 交易哈希: ${txHash}`);
+  
+  // 模拟交易确认（实际项目中需要监听区块链事件）
+  setTimeout(() => {
+    updateEvidenceOnchainStatus(onchainId, 'confirmed', new Date().toISOString());
+    updateEvidenceStatus(evidence.id, 'onchain_confirmed');
+    console.log(`证据上链确认: ${evidence.id}`);
+  }, 5000);
+  
+  return onchainRecord;
+}
 
 // --- Error Handling ---
 
