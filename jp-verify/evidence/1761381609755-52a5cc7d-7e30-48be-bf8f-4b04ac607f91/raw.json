@@ -1,0 +1,18 @@
+{
+  "note": "stub verification payload",
+  "exchange": "binance",
+  "pair": "BTCUSDT",
+  "orderRef": "test-order-123",
+  "wallet": "0x1234567890123456789012345678901234567890",
+  "parsed": {
+    "orderId": "test-order-123",
+    "state": "filled",
+    "side": "buy",
+    "qty": 1,
+    "avgPx": 1000,
+    "liqPx": 900,
+    "instId": "BTCUSDT",
+    "ordType": "stub",
+    "fillTime": "2025-10-25T08:40:09.755Z"
+  }
+}

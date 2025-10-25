@@ -1,0 +1,21 @@
+{
+  "evidenceId": "1761381758090-b042de5e-7733-4607-839a-ef6fc8528337",
+  "exchange": "binance",
+  "pair": "BTCUSDT",
+  "orderRef": "test-order-123",
+  "wallet": "0x1234567890123456789012345678901234567890",
+  "parsed": {
+    "orderId": "test-order-123",
+    "state": "filled",
+    "side": "buy",
+    "qty": 1,
+    "avgPx": 1000,
+    "liqPx": 900,
+    "instId": "BTCUSDT",
+    "ordType": "stub",
+    "fillTime": "2025-10-25T08:42:38.090Z"
+  },
+  "verifyMode": "stub",
+  "generatedAt": "2025-10-25T08:42:38.091Z",
+  "rawHash": "8d76db7585bef4b0fd7b4469b2969a397b8975497d480681118417d989764ed0"
+}

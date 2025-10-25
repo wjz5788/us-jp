@@ -8,6 +8,7 @@ import express from 'express';  // Web服务器框架
 import cors from 'cors';        // 跨域资源共享
 import fs from 'node:fs';       // 文件系统操作
 import path from 'node:path';   // 路径处理
+import crypto from 'node:crypto';  // 哈希与签名
 import { config as loadEnv } from 'dotenv';  // 环境变量加载
 import { fileURLToPath } from 'node:url';  // URL转文件路径
 import { verifyOrder } from './verifier.js';
@@ -26,6 +27,78 @@ const VERIFY_MODE = process.env.VERIFY_MODE ?? 'real';  // 验证模式（real�
 const OKX_BASE_URL = process.env.OKX_BASE_URL ?? 'https://www.okx.com';  // OKX交易所API基础URL
 const BINANCE_BASE_URL = process.env.BINANCE_BASE_URL ?? 'https://api.binance.com';  // Binance交易所API基础URL
 const GOOGLE_MCP_BASE_URL = process.env.GOOGLE_MCP_BASE_URL ?? 'https://generativelanguage.googleapis.com';  // Google MCP API基础URL
+const EVIDENCE_ROOT = path.resolve(process.env.EVIDENCE_ROOT ?? path.join(SERVICE_ROOT, 'evidence'));  // 证据落地目录
+const EVIDENCE_SIGNING_KEY = process.env.EVIDENCE_SIGNING_KEY ?? '';  // HMAC签名密钥
+const EVIDENCE_BASE_URL = process.env.EVIDENCE_BASE_URL
+  ? process.env.EVIDENCE_BASE_URL.replace(/\/+$/, '')
+  : null;
+
+fs.mkdirSync(EVIDENCE_ROOT, { recursive: true });
+
+function hashJson(payload) {
+  return crypto.createHash('sha256').update(JSON.stringify(payload ?? {})).digest('hex');
+}
+
+function persistEvidence({ exchange, pair, orderRef, wallet, parsed, rawPayload, verifyMode }) {
+  const evidenceId = `${Date.now()}-${crypto.randomUUID()}`;
+  const folder = path.join(EVIDENCE_ROOT, evidenceId);
+  fs.mkdirSync(folder, { recursive: true });
+
+  const rawData = rawPayload ?? {};
+  const rawPath = path.join(folder, 'raw.json');
+  fs.writeFileSync(rawPath, JSON.stringify(rawData, null, 2), 'utf8');
+
+  const summary = {
+    evidenceId,
+    exchange,
+    pair,
+    orderRef,
+    wallet,
+    parsed: parsed ?? null,
+    verifyMode,
+    generatedAt: new Date().toISOString(),
+    rawHash: hashJson(rawData),
+  };
+
+  const summaryPath = path.join(folder, 'summary.json');
+  fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), 'utf8');
+
+  const bundleHash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(summary))
+    .update(JSON.stringify(rawData))
+    .digest('hex');
+
+  const signature = EVIDENCE_SIGNING_KEY
+    ? crypto.createHmac('sha256', EVIDENCE_SIGNING_KEY).update(bundleHash).digest('hex')
+    : bundleHash;
+
+  const downloadUrl = EVIDENCE_BASE_URL ? `${EVIDENCE_BASE_URL}/${encodeURIComponent(evidenceId)}` : undefined;
+
+  return {
+    evidenceId,
+    evidenceHash: bundleHash,
+    signature,
+    summary,
+    files: {
+      summary: path.relative(SERVICE_ROOT, summaryPath),
+      raw: path.relative(SERVICE_ROOT, rawPath),
+    },
+    folderRelative: path.relative(SERVICE_ROOT, folder),
+    downloadUrl,
+  };
+}
+
+function buildEvidenceResponse(record) {
+  return {
+    id: record.evidenceId,
+    hash: record.evidenceHash,
+    signature: record.signature,
+    files: record.files,
+    summary: record.summary,
+    downloadUrl: record.downloadUrl,
+  };
+}
 
 const app = express();  // 创建Express应用实例
 
@@ -70,16 +143,52 @@ app.post('/verify/order', async (req, res) => {
 
   // 根据验证模式执行操作
   if (VERIFY_MODE === 'stub') {
-    // 在存根模式下，直接返回成功
+    const stubParsed = {
+      orderId: orderRef,
+      state: 'filled',
+      side: 'buy',
+      qty: 1,
+      avgPx: 1000,
+      liqPx: 900,
+      instId: pair,
+      ordType: 'stub',
+      fillTime: new Date().toISOString(),
+    };
+
+    const stubRaw = {
+      note: 'stub verification payload',
+      exchange,
+      pair,
+      orderRef,
+      wallet,
+      parsed: stubParsed,
+    };
+
+    const evidenceRecord = persistEvidence({
+      exchange,
+      pair,
+      orderRef,
+      wallet,
+      parsed: stubParsed,
+      rawPayload: stubRaw,
+      verifyMode: VERIFY_MODE,
+    });
+
+    const evidenceHint = evidenceRecord.downloadUrl ?? `stored://${evidenceRecord.folderRelative}`;
+
     return res.json({
       status: 'ok',
       exchange,
       pair,
       orderRef,
       wallet,
+      parsed: stubParsed,
+      evidence: buildEvidenceResponse(evidenceRecord),
+      evidenceHint,
       diagnostics: {
         message: 'Verification stub response',
         verifyMode: VERIFY_MODE,
+        evidenceId: evidenceRecord.evidenceId,
         receivedAt: new Date().toISOString(),
       },
     });
@@ -88,69 +197,58 @@ app.post('/verify/order', async (req, res) => {
   try {
     // 在真实模式下，调用API进行验证
     const verificationResult = await verifyOrder(exchange, pair, orderRef);
-    
-    // 处理Google MCP的特殊响应格式
-    if (exchange.toLowerCase() === 'google-mcp' && typeof verificationResult === 'object') {
-      if (verificationResult.valid) {
-        // 如果订单有效，返回成功
-        res.json({
-          status: 'ok',
-          exchange,
-          pair,
-          orderRef,
-          wallet,
-          confidence: verificationResult.confidence,
-          riskLevel: verificationResult.riskLevel,
-          details: verificationResult.details,
-          diagnostics: {
-            message: 'Order successfully verified via Google MCP',
-            verifyMode: VERIFY_MODE,
-            verifiedAt: new Date().toISOString(),
-          },
-        });
-      } else {
-        // 如果订单无效，返回失败
-        res.status(404).json({
-          status: 'fail',
-          reason: verificationResult.details || 'Order not found or invalid',
-          confidence: verificationResult.confidence,
-          riskLevel: verificationResult.riskLevel,
-          diagnostics: {
-            message: 'Order verification failed via Google MCP',
-            verifyMode: VERIFY_MODE,
-            failedAt: new Date().toISOString(),
-          },
-        });
-      }
-    } else {
-      // 处理传统交易所的布尔响应
-      if (verificationResult) {
-        // 如果订单有效，返回成功
-        res.json({
-          status: 'ok',
-          exchange,
-          pair,
-          orderRef,
-          wallet,
-          diagnostics: {
-            message: 'Order successfully verified',
-            verifyMode: VERIFY_MODE,
-            verifiedAt: new Date().toISOString(),
-          },
-        });
-      } else {
-        // 如果订单无效，返回失败
-        res.status(404).json({
-          status: 'fail',
-          reason: 'Order not found or invalid',
-          diagnostics: {
-            message: 'Order verification failed',
-            verifyMode: VERIFY_MODE,
-            failedAt: new Date().toISOString(),
-          },
-        });
-      }
+
+    if (!verificationResult?.valid) {
+      return res.status(404).json({
+        status: 'fail',
+        reason: verificationResult?.reason ?? verificationResult?.details ?? 'Order not found or invalid',
+        confidence: verificationResult?.confidence,
+        riskLevel: verificationResult?.riskLevel,
+        diagnostics: {
+          message: 'Order verification failed',
+          verifyMode: VERIFY_MODE,
+          failedAt: new Date().toISOString(),
+        },
+      });
     }
+
+    const rawPayload =
+      verificationResult.rawPayload ??
+      verificationResult.rawOrder ??
+      verificationResult.raw ??
+      verificationResult;
+
+    const evidenceRecord = persistEvidence({
+      exchange,
+      pair,
+      orderRef,
+      wallet,
+      parsed: verificationResult.parsed,
+      rawPayload,
+      verifyMode: VERIFY_MODE,
+    });
+
+    const evidenceHint = evidenceRecord.downloadUrl ?? `stored://${evidenceRecord.folderRelative}`;
+
+    res.json({
+      status: 'ok',
+      exchange,
+      pair,
+      orderRef,
+      wallet,
+      parsed: verificationResult.parsed,
+      confidence: verificationResult.confidence,
+      riskLevel: verificationResult.riskLevel,
+      details: verificationResult.details,
+      evidence: buildEvidenceResponse(evidenceRecord),
+      evidenceHint,
+      diagnostics: {
+        message: 'Order successfully verified',
+        verifyMode: VERIFY_MODE,
+        evidenceId: evidenceRecord.evidenceId,
+        verifiedAt: new Date().toISOString(),
+      },
+    });
   } catch (error) {
     // 处理验证过程中发生的内部错误
     res.status(500).json({

@@ -1,0 +1,85 @@
+{
+  "generatedAt": "2025-10-24T10:57:59.075Z",
+  "sources": {
+    "zh": null,
+    "en": null
+  },
+  "sections": [
+    {
+      "id": "overview",
+      "label": {
+        "zh": "概述",
+        "en": "Overview"
+      },
+      "content": {
+        "zh": {
+          "title": "概述",
+          "summary": [],
+          "subsections": []
+        },
+        "en": {
+          "title": "Overview",
+          "summary": [],
+          "subsections": []
+        }
+      }
+    },
+    {
+      "id": "flow",
+      "label": {
+        "zh": "使用流程",
+        "en": "Usage Flow"
+      },
+      "content": {
+        "zh": {
+          "title": "使用流程",
+          "summary": [],
+          "subsections": []
+        },
+        "en": {
+          "title": "Usage Flow",
+          "summary": [],
+          "subsections": []
+        }
+      }
+    },
+    {
+      "id": "faq",
+      "label": {
+        "zh": "常见问题（FAQ）",
+        "en": "FAQ"
+      },
+      "content": {
+        "zh": {
+          "title": "常见问题（FAQ）",
+          "summary": [],
+          "subsections": []
+        },
+        "en": {
+          "title": "FAQ",
+          "summary": [],
+          "subsections": []
+        }
+      }
+    },
+    {
+      "id": "compliance",
+      "label": {
+        "zh": "接口与隐私 / 合规说明",
+        "en": "Interfaces & Privacy / Compliance"
+      },
+      "content": {
+        "zh": {
+          "title": "接口与隐私 / 合规说明",
+          "summary": [],
+          "subsections": []
+        },
+        "en": {
+          "title": "Interfaces & Privacy / Compliance",
+          "summary": [],
+          "subsections": []
+        }
+      }
+    }
+  ]
+}

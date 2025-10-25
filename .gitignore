@@ -1,33 +1,40 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.python-version
+# ================================================================================
+# Git忽略文件配置 - Git Ignore Configuration File
+# 文件: .gitignore
+# 作者: LiqPass Team
+# 描述: 定义Git版本控制中需要忽略的文件和目录
+# ================================================================================
 
-# Node / Frontend
-node_modules/
-dist/
-build/
+# Python相关文件
+__pycache__/           # Python字节码缓存目录
+*.py[cod]              # Python编译文件
+*.egg-info/            # Python包信息目录
+.python-version        # Python版本文件
 
-# OS / Editor
-.DS_Store
-Thumbs.db
-.idea/
-.vscode/
+# Node.js / 前端相关文件
+node_modules/          # Node.js依赖包目录
+dist/                  # 构建输出目录
+build/                 # 构建产物目录
 
-# Environment / Secrets
-.env
-.env.*
-.env*
-env/*.env
-env/*.local
-env/*.secret
-*.key
-*.pem
+# 操作系统 / 编辑器文件
+.DS_Store              # macOS系统文件
+Thumbs.db              # Windows缩略图文件
+.idea/                 # IntelliJ IDEA配置目录
+.vscode/               # VS Code配置目录
 
-# Archives / Outputs
-*.log
-*.tmp
-*.swp
-data/*.sqlite
-logs/*
+# 环境变量 / 敏感信息文件
+.env                   # 环境变量文件
+.env.*                 # 环境变量相关文件
+.env*                  # 所有环境变量文件
+env/*.env              # env目录下的环境变量文件
+env/*.local            # 本地环境配置
+env/*.secret           # 密钥文件
+*.key                  # 密钥文件
+*.pem                  # PEM格式证书文件
+
+# 日志文件 / 临时文件 / 输出文件
+*.log                  # 日志文件
+*.tmp                  # 临时文件
+*.swp                  # Vim交换文件
+data/*.sqlite          # SQLite数据库文件
+logs/*                 # 日志目录

@@ -106,3 +106,84 @@ export async function fetchOrderHistory(walletAddress: string): Promise<OrderHis
     throw new Error('Failed to load order history');
   }
 }
+
+export interface DirectOrderRequest {
+  skuId: string;
+  amountUSDC: number | string;
+  wallet: string;
+  memo?: string;
+}
+
+export interface DirectOrderResponse {
+  orderId: string;
+  status: string;
+  skuId: string;
+  wallet: string;
+  amountUSDC: number;
+  decimals: number;
+  chainId: number;
+  usdcToken: string;
+  merchantAddress: string;
+  instructions: {
+    switchChain: string;
+    token: string;
+    recipient: string;
+    amount: number;
+  };
+  createdAt: string;
+}
+
+export interface DirectOrderConfirmRequest {
+  orderId: string;
+  txHash: string;
+  wallet?: string;
+}
+
+export interface DirectOrderConfirmResponse {
+  orderId: string;
+  status: string;
+  txHash: string;
+  amountUSDC: number;
+  wallet: string;
+  merchantAddress: string;
+  chainId: number;
+  tokenAddress: string;
+  blockNumber: number | null;
+  confirmedAt: string;
+}
+
+export async function createDirectOrder(payload: DirectOrderRequest): Promise<DirectOrderResponse> {
+  const response = await fetch(`${API_BASE_URL}/orders`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const message = await response.text().catch(() => '');
+    throw new Error(message || 'Failed to create direct order');
+  }
+
+  return (await response.json()) as DirectOrderResponse;
+}
+
+export async function confirmDirectOrder(
+  payload: DirectOrderConfirmRequest
+): Promise<DirectOrderConfirmResponse> {
+  const response = await fetch(`${API_BASE_URL}/orders/confirm`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const message = await response.text().catch(() => '');
+    throw new Error(message || 'Failed to confirm payment');
+  }
+
+  return (await response.json()) as DirectOrderConfirmResponse;
+}

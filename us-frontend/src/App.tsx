@@ -1,3 +1,17 @@
+// SPDX-License-Identifier: MIT
+/**
+ * @file App.tsx
+ * @description LiqPass前端应用主入口文件
+ * @author LiqPass Team
+ * @version 1.0.0
+ * 
+ * 主要功能：
+ * - 路由配置和管理
+ * - 钱包连接上下文提供
+ * - 全局布局和导航
+ * - 页面组件渲染
+ */
+
 import React, { useMemo } from 'react';
 import { Route, normalizePath, RouteDefinition } from './router';
 import { HomePage } from './pages/Home';
@@ -18,12 +32,22 @@ import Settings from './pages/Settings';
 import { WalletConnectNav } from './components/WalletConnectNav';
 import { WalletProvider } from './contexts/WalletContext';
 import { NewVerificationFlowPage } from './pages/NewVerificationFlow';
+import { PaymentSuccessPage } from './pages/PaymentSuccess';
+import { OrderDetailPage } from './pages/OrderDetail';
+import { LiquidationClaimPage } from './pages/LiquidationClaim';
 
+import { ClaimVerificationPage } from './pages/ClaimVerificationPage';
+
+/**
+ * 路由配置数组
+ * 定义应用的所有页面路由和对应的组件
+ */
 const routes: RouteDefinition[] = [
   Route({ path: '/', element: { id: 'home', label: { zh: 'Home', en: 'Home' }, component: HomePage } }),
   Route({ path: '/quote-demo', element: { id: 'quote-demo', label: { zh: 'Quote Demo', en: 'Quote Demo' }, component: QuoteDemo } }),
   Route({ path: '/verification-demo', element: { id: 'verification-demo', label: { zh: 'Verification Demo', en: 'Verification Demo' }, component: VerificationDemoPage } }),
   Route({ path: '/test-flow', element: { id: 'test-flow', label: { zh: '测试流程', en: 'Test Flow' }, component: TestFlowPage } }),
+  Route({ path: '/admin/verify-claims', element: { id: 'admin-verify-claims', label: { zh: '理赔审核', en: 'Claim Verification' }, component: ClaimVerificationPage } }),
   Route({ path: '/products', element: { id: 'products', label: { zh: 'Products', en: 'Products' }, component: ProductsPage } }),
   Route({ path: '/product/:id', element: { id: 'product-detail', label: { zh: 'Product Detail', en: 'Product Detail' }, component: ProductDetailPage } }),
   Route({ path: '/verify', element: { id: 'verify', label: { zh: 'Verify', en: 'Verify' }, component: VerifyPage } }),
@@ -32,24 +56,38 @@ const routes: RouteDefinition[] = [
   Route({ path: '/create-order', element: { id: 'create-order', label: { zh: 'Create Order', en: 'Create Order' }, component: CreateOrderPage } }),
   Route({ path: '/claim', element: { id: 'claim', label: { zh: 'Claim', en: 'Claim' }, component: ClaimPage } }),
   Route({ path: '/history', element: { id: 'history', label: { zh: 'Order History', en: 'Order History' }, component: OrderHistoryPage } }),
+  Route({ path: '/order/:orderId', element: { id: 'order-detail', label: { zh: 'Order Detail', en: 'Order Detail' }, component: OrderDetailPage } }),
+  Route({ path: '/payment-success', element: { id: 'payment-success', label: { zh: 'Payment Success', en: 'Payment Success' }, component: PaymentSuccessPage } }),
+  Route({ path: '/liquidation-claim', element: { id: 'liquidation-claim', label: { zh: 'Liquidation Claim', en: 'Liquidation Claim' }, component: LiquidationClaimPage } }),
   Route({ path: '/help', element: { id: 'help', label: { zh: 'Help', en: 'Help' }, component: HelpPage } }),
   Route({ path: '/pl-flow', element: { id: 'pl-flow', label: { zh: 'PL Flow', en: 'PL Flow' }, component: PLFlow } }),
   Route({ path: '/settings', element: { id: 'settings', label: { zh: 'Settings', en: 'Settings' }, component: Settings } }),
   Route({ path: '/new-verification-flow', element: { id: 'new-verification-flow', label: { zh: '新验证流程', en: 'New Verification Flow' }, component: NewVerificationFlowPage } }),
 ];
 
+/**
+ * 获取当前路径
+ * @returns 标准化的当前路径
+ */
 function getCurrentPath(): string {
   return normalizePath(window.location.pathname);
 }
 
+/**
+ * 主应用组件
+ * 负责渲染整个应用的布局和路由
+ */
 export default function App() {
   const path = getCurrentPath();
+  
+  // 根据当前路径找到对应的路由配置
   const route = useMemo(() => {
     return routes.find(r => r.path === path) || routes[0];
   }, [path]);
   
   const Page = route.component;
   
+  // 路由初始化效果
   React.useEffect(() => {
     if (route.init) route.init();
   }, [route]);
@@ -57,11 +95,13 @@ export default function App() {
   return (
     <WalletProvider>
       <div className="min-h-screen flex flex-col">
+        {/* 顶部导航栏 */}
         <header className="bg-slate-900 border-b border-slate-800">
           <div className="container mx-auto px-4 py-4">
             <nav className="flex items-center justify-between">
               <div className="flex space-x-6">
-                {routes.filter(r => r.id !== 'settings' && r.id !== 'new-user-verification' && r.id !== 'new-verification-flow').map((r) => (
+                {/* 主要导航链接 */}
+                {routes.filter(r => r.id !== 'settings' && r.id !== 'new-user-verification' && r.id !== 'new-verification-flow' && r.id !== 'order-detail' && r.id !== 'payment-success' && r.id !== 'liquidation-claim').map((r) => (
                   <a
                     key={r.id}
                     href={r.path}
@@ -72,6 +112,7 @@ export default function App() {
                     {r.label.en}
                   </a>
                 ))}
+                {/* 特殊导航链接 */}
                 <a
                   href="/new-verification-flow"
                   className={`text-sm font-medium transition-colors hover:text-white ${
@@ -89,6 +130,14 @@ export default function App() {
                   新用户验证
                 </a>
                 <a
+                  href="/admin/verify-claims"
+                  className={`text-sm font-medium transition-colors hover:text-white ${
+                    path === '/admin/verify-claims' ? 'text-white' : 'text-slate-400'
+                  }`}
+                >
+                  Claim Verification
+                </a>
+                <a
                   href="/settings"
                   className={`text-sm font-medium transition-colors hover:text-white ${
                     path === '/settings' ? 'text-white' : 'text-slate-400'
@@ -97,13 +146,18 @@ export default function App() {
                   Settings
                 </a>
               </div>
+              {/* 钱包连接导航 */}
               <WalletConnectNav />
             </nav>
           </div>
         </header>
+        
+        {/* 主内容区域 */}
         <main className="flex-1 container mx-auto px-4 py-8">
           <Page />
         </main>
+        
+        {/* 底部页脚 */}
         <footer className="bg-slate-900 border-t border-slate-800 py-4">
           <div className="container mx-auto px-4 text-center text-slate-400 text-sm">
             © 2024 LiqPass. All rights reserved.

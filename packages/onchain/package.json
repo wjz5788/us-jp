@@ -1,0 +1,24 @@
+{
+  "name": "liqpass-onchain",
+  "version": "1.0.0",
+  "description": "LiqPass onchain contracts for USDC payments",
+  "main": "index.js",
+  "scripts": {
+    "compile": "npx hardhat compile",
+    "build": "npm run compile",
+    "deploy:base": "npx hardhat run scripts/deploy.ts --network base",
+    "deploy:base-sepolia": "npx hardhat run scripts/deploy.ts --network base-sepolia",
+    "test": "npx hardhat test"
+  },
+  "keywords": ["ethereum", "solidity", "hardhat", "usdc", "base"],
+  "author": "LiqPass Team",
+  "license": "MIT",
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^4.0.0",
+    "@openzeppelin/contracts": "^4.9.0",
+    "hardhat": "^2.19.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.3.0"
+  }
+}

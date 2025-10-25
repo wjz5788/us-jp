@@ -11,7 +11,9 @@ import path from 'node:path';   // 路径处理
 import { fileURLToPath } from 'node:url';  // URL转文件路径
 import crypto from 'node:crypto';  // 加密功能
 import { config as loadEnv } from 'dotenv';  // 环境变量加载
+import { ethers } from 'ethers';
 import db from './db.js';  // 数据库连接
+import fetch from 'node-fetch';  // HTTP请求库
 
 // 获取当前文件路径和目录
 const __filename = fileURLToPath(import.meta.url);
@@ -34,7 +36,68 @@ const ALLOWED_HEADERS = (process.env.ALLOWED_HEADERS ??
   .map((header) => header.trim())
   .filter(Boolean);
 
+const BASE_RPC_URL = process.env.BASE_RPC_URL ?? 'https://mainnet.base.org';
+const DIRECT_PAY_CHAIN_ID = Number.parseInt(process.env.DIRECT_PAY_CHAIN_ID ?? '8453', 10);
+const DIRECT_PAY_DECIMALS = Number.parseInt(process.env.DIRECT_PAY_DECIMALS ?? '6', 10);
+const DIRECT_PAY_CENTS_FACTOR = DIRECT_PAY_DECIMALS >= 2
+  ? BigInt(10) ** BigInt(DIRECT_PAY_DECIMALS - 2)
+  : 1n;
+const DIRECT_PAY_USDC_ADDRESS_ENV =
+  process.env.DIRECT_PAY_USDC_ADDRESS ?? '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+const DIRECT_PAY_RECIPIENT_ENV = process.env.DIRECT_PAY_RECIPIENT ?? DEFAULT_PAYOUT_ADDRESS;
+
+let DIRECT_PAY_USDC_ADDRESS = DIRECT_PAY_USDC_ADDRESS_ENV;
+let DIRECT_PAY_RECIPIENT_ADDRESS = DIRECT_PAY_RECIPIENT_ENV;
+let DIRECT_PAY_ENABLED = true;
+
+try {
+  DIRECT_PAY_USDC_ADDRESS = ethers.getAddress(DIRECT_PAY_USDC_ADDRESS_ENV);
+} catch (error) {
+  console.error(`[direct-pay] Invalid USDC token address: ${DIRECT_PAY_USDC_ADDRESS_ENV}`, error.message);
+  DIRECT_PAY_ENABLED = false;
+}
+
+try {
+  DIRECT_PAY_RECIPIENT_ADDRESS = ethers.getAddress(DIRECT_PAY_RECIPIENT_ENV);
+} catch (error) {
+  console.error(`[direct-pay] Invalid merchant address: ${DIRECT_PAY_RECIPIENT_ENV}`, error.message);
+  DIRECT_PAY_ENABLED = false;
+}
+
+const TRANSFER_EVENT_TOPIC = ethers.id('Transfer(address,address,uint256)');
+let baseProvider;
+try {
+  baseProvider = new ethers.JsonRpcProvider(BASE_RPC_URL);
+} catch (error) {
+  console.error('[direct-pay] Failed to initialize Base RPC provider:', error.message);
+  baseProvider = null;
+  DIRECT_PAY_ENABLED = false;
+}
+
+if (!DIRECT_PAY_ENABLED) {
+  console.warn('[direct-pay] Direct USDC payment flow is disabled due to configuration issues.');
+}
+
 fs.mkdirSync(path.dirname(LOG_PATH), { recursive: true });
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS payments (
+    id TEXT PRIMARY KEY,
+    orderId TEXT NOT NULL,
+    txHash TEXT NOT NULL UNIQUE,
+    chainId TEXT NOT NULL,
+    tokenAddress TEXT NOT NULL,
+    fromAddress TEXT NOT NULL,
+    toAddress TEXT NOT NULL,
+    amountBaseUnits TEXT NOT NULL,
+    blockNumber INTEGER,
+    status TEXT NOT NULL,
+    createdAt TEXT NOT NULL,
+    confirmedAt TEXT,
+    rawReceipt TEXT,
+    FOREIGN KEY(orderId) REFERENCES orders(id)
+  )
+`);
 
 // --- Database functions (securely refactored) ---
 
@@ -47,6 +110,12 @@ const queries = {
   getClaimById: db.prepare('SELECT * FROM claims WHERE id = ?'),
   getOrderById: db.prepare('SELECT * FROM orders WHERE id = ?'),
   updateClaimStatus: db.prepare('UPDATE claims SET status = ?, reason = ? WHERE id = ?'),
+  insertPaymentRecord: db.prepare(`
+    INSERT INTO payments(id, orderId, txHash, chainId, tokenAddress, fromAddress, toAddress, amountBaseUnits, blockNumber, status, createdAt, confirmedAt, rawReceipt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `),
+  getPaymentByTxHash: db.prepare('SELECT * FROM payments WHERE txHash = ? LIMIT 1'),
+  markOrderPaid: db.prepare('UPDATE orders SET status = ?, wallet = ? WHERE id = ?'),
   getClaimWithOrder: db.prepare(`
     SELECT 
       c.id as claimId, c.status, c.orderId, c.wallet, c.evidenceHash, c.reason, 
@@ -98,6 +167,32 @@ function orderExists(orderId) {
   return !!row;
 }
 
+function insertPaymentRecord(record) {
+  queries.insertPaymentRecord.run(
+    record.id,
+    record.orderId,
+    record.txHash,
+    record.chainId,
+    record.tokenAddress,
+    record.fromAddress,
+    record.toAddress,
+    record.amountBaseUnits,
+    record.blockNumber,
+    record.status,
+    record.createdAt,
+    record.confirmedAt,
+    record.rawReceipt
+  );
+}
+
+function getPaymentByTxHash(txHash) {
+  return queries.getPaymentByTxHash.get(txHash);
+}
+
+function markOrderPaid(orderId, wallet, status = 'paid') {
+  queries.markOrderPaid.run(status, wallet, orderId);
+}
+
 // --- Utility functions (unchanged) ---
 
 function canonicalise(value) {
@@ -120,6 +215,166 @@ function canonicalise(value) {
 function hashJson(payload) {
   const canonical = canonicalise(payload ?? {});
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+function isDirectPayRequestBody(body) {
+  if (!DIRECT_PAY_ENABLED) {
+    return false;
+  }
+  if (!body || typeof body !== 'object') {
+    return false;
+  }
+  return Object.prototype.hasOwnProperty.call(body, 'amountUSDC');
+}
+
+function parseUsdcAmount(amountInput) {
+  if (amountInput === null || amountInput === undefined) {
+    return null;
+  }
+  const asString =
+    typeof amountInput === 'number'
+      ? amountInput.toString()
+      : typeof amountInput === 'string'
+        ? amountInput.trim()
+        : null;
+
+  if (!asString) {
+    return null;
+  }
+
+  try {
+    const baseUnits = ethers.parseUnits(asString, DIRECT_PAY_DECIMALS);
+    if (baseUnits <= 0n) {
+      return null;
+    }
+    const amountCents = Number(baseUnits / DIRECT_PAY_CENTS_FACTOR);
+    return {
+      baseUnits,
+      cents: amountCents,
+      display: Number(ethers.formatUnits(baseUnits, DIRECT_PAY_DECIMALS)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function formatUsdcAmount(baseUnits) {
+  return Number(ethers.formatUnits(baseUnits, DIRECT_PAY_DECIMALS));
+}
+
+function normalizeAddress(address) {
+  if (!address || typeof address !== 'string') {
+    return null;
+  }
+  try {
+    return ethers.getAddress(address);
+  } catch {
+    return null;
+  }
+}
+
+function extractAddressFromTopic(topic) {
+  if (!topic || typeof topic !== 'string' || topic.length < 42) {
+    return null;
+  }
+  try {
+    return ethers.getAddress(`0x${topic.slice(26)}`);
+  } catch {
+    return null;
+  }
+}
+
+async function inspectDirectPayment(txHash) {
+  if (!baseProvider) {
+    const error = new Error('Base RPC provider is not configured');
+    error.statusCode = 503;
+    throw error;
+  }
+
+  if (typeof txHash !== 'string' || !ethers.isHexString(txHash, 32)) {
+    const error = new Error('Invalid txHash');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const normalizedHash = txHash.toLowerCase();
+  const receipt = await baseProvider.getTransactionReceipt(normalizedHash);
+
+  if (!receipt) {
+    const error = new Error('Transaction not found on Base');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (receipt.status !== 1) {
+    const error = new Error('Transaction execution failed');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (!receipt.to || receipt.to.toLowerCase() !== DIRECT_PAY_USDC_ADDRESS.toLowerCase()) {
+    const error = new Error('Transaction target is not the configured USDC token');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const transferLog = receipt.logs.find(
+    (log) =>
+      log.address?.toLowerCase() === DIRECT_PAY_USDC_ADDRESS.toLowerCase() &&
+      Array.isArray(log.topics) &&
+      log.topics[0] === TRANSFER_EVENT_TOPIC
+  );
+
+  if (!transferLog) {
+    const error = new Error('USDC Transfer event not found in transaction logs');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const fromAddress = extractAddressFromTopic(transferLog.topics[1]);
+  const toAddress = extractAddressFromTopic(transferLog.topics[2]);
+
+  if (!fromAddress || !toAddress) {
+    const error = new Error('Unable to decode Transfer event addresses');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const amountBaseUnits = BigInt(transferLog.data);
+
+  return {
+    txHash: normalizedHash,
+    receipt,
+    fromAddress,
+    toAddress,
+    amountBaseUnits,
+  };
+}
+
+async function verifyDirectPayment(order, txHash) {
+  const inspection = await inspectDirectPayment(txHash);
+
+  if (inspection.toAddress.toLowerCase() !== DIRECT_PAY_RECIPIENT_ADDRESS.toLowerCase()) {
+    const error = new Error('Payment recipient mismatch');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const expectedBaseUnits = BigInt(order.premium ?? 0) * DIRECT_PAY_CENTS_FACTOR;
+  if (expectedBaseUnits > 0n && inspection.amountBaseUnits !== expectedBaseUnits) {
+    const error = new Error('Payment amount mismatch');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const storedWallet = normalizeAddress(order.wallet);
+  if (storedWallet && storedWallet.toLowerCase() !== inspection.fromAddress.toLowerCase()) {
+    const error = new Error('Payment wallet does not match the order');
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return inspection;
 }
 
 function toInteger(value) {
@@ -219,6 +474,80 @@ const skus = [
   { id: 'DAY_24H_OKX', title: 'DAY_24H_OKX', premium: 4000, payout: 80000, exchange: 'okx' },
 ];
 
+function handleDirectPayOrder(req, res, next) {
+  if (!DIRECT_PAY_ENABLED) {
+    const error = new Error('Direct USDC payment flow is disabled');
+    error.statusCode = 503;
+    return next(error);
+  }
+
+  const { skuId, amountUSDC, wallet, memo } = req.body ?? {};
+  const normalizedWallet = normalizeAddress(wallet);
+
+  if (!skuId || !normalizedWallet) {
+    const error = new Error('Missing skuId or wallet address');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  const parsedAmount = parseUsdcAmount(amountUSDC);
+  if (!parsedAmount) {
+    const error = new Error('Invalid amountUSDC value');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  const now = new Date().toISOString();
+  const orderId = crypto.randomUUID();
+  const orderRef = `direct-${orderId.slice(0, 8)}`;
+
+  try {
+    insertOrderRecord({
+      id: orderId,
+      wallet: normalizedWallet,
+      skuId,
+      exchange: 'base',
+      pair: 'USDC',
+      orderRef,
+      premium: parsedAmount.cents,
+      payout: parsedAmount.cents,
+      status: 'pending_payment',
+      createdAt: now,
+    });
+
+    res.locals.logContext = {
+      ...res.locals.logContext,
+      orderId,
+      wallet: normalizedWallet,
+      skuId,
+      msg: 'direct order created',
+    };
+
+    res.status(201).json({
+      orderId,
+      status: 'pending_payment',
+      skuId,
+      wallet: normalizedWallet,
+      amountUSDC: parsedAmount.display,
+      decimals: DIRECT_PAY_DECIMALS,
+      chainId: DIRECT_PAY_CHAIN_ID,
+      usdcToken: DIRECT_PAY_USDC_ADDRESS,
+      merchantAddress: DIRECT_PAY_RECIPIENT_ADDRESS,
+      memo: memo ?? undefined,
+      instructions: {
+        switchChain: '0x2105',
+        token: DIRECT_PAY_USDC_ADDRESS,
+        recipient: DIRECT_PAY_RECIPIENT_ADDRESS,
+        amount: parsedAmount.display,
+      },
+      createdAt: now,
+    });
+  } catch (error) {
+    error.statusCode = 500;
+    return next(error);
+  }
+}
+
 app.get('/healthz', (req, res) => {
   res.json({
     status: 'ok',
@@ -233,6 +562,10 @@ app.get('/catalog/skus', (req, res) => {
 });
 
 app.post('/orders', (req, res, next) => {
+  if (isDirectPayRequestBody(req.body)) {
+    return handleDirectPayOrder(req, res, next);
+  }
+
   const idempoKey = req.headers['idempotency-key'];
   res.locals.logContext.idempoKey = idempoKey ?? null;
 
@@ -317,6 +650,111 @@ app.post('/orders', (req, res, next) => {
     res.status(201).json(responsePayload);
   } catch (error) {
     error.statusCode = 500;
+    return next(error);
+  }
+});
+
+app.post('/orders/confirm', async (req, res, next) => {
+  if (!DIRECT_PAY_ENABLED) {
+    const error = new Error('Direct payment confirmation is disabled');
+    error.statusCode = 503;
+    return next(error);
+  }
+
+  const { orderId, txHash, wallet } = req.body ?? {};
+  res.locals.logContext.orderId = orderId ?? null;
+  const normalizedWallet = normalizeAddress(wallet);
+
+  if (!orderId || !txHash) {
+    const error = new Error('Missing orderId or txHash');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  try {
+    const order = queries.getOrderById.get(orderId);
+    if (!order) {
+      const error = new Error('Order not found');
+      error.statusCode = 404;
+      return next(error);
+    }
+
+    if (order.exchange !== 'base') {
+      const error = new Error('Order is not eligible for direct USDC confirmation');
+      error.statusCode = 400;
+      return next(error);
+    }
+
+    const normalizedTxHash = txHash.toLowerCase();
+    const existingPayment = getPaymentByTxHash(normalizedTxHash);
+    if (existingPayment) {
+      res.locals.logContext = {
+        ...res.locals.logContext,
+        paymentId: existingPayment.id,
+        wallet: existingPayment.fromAddress,
+        msg: 'payment already confirmed',
+      };
+      return res.status(200).json({
+        orderId,
+        status: 'paid',
+        txHash: existingPayment.txHash,
+        amountUSDC: formatUsdcAmount(BigInt(existingPayment.amountBaseUnits)),
+        wallet: existingPayment.fromAddress,
+        merchantAddress: existingPayment.toAddress,
+        chainId: Number(existingPayment.chainId),
+        tokenAddress: existingPayment.tokenAddress,
+        blockNumber: existingPayment.blockNumber,
+        confirmedAt: existingPayment.confirmedAt,
+      });
+    }
+
+    if (normalizedWallet && order.wallet && normalizeAddress(order.wallet) !== normalizedWallet) {
+      const error = new Error('Wallet does not match the order');
+      error.statusCode = 400;
+      return next(error);
+    }
+
+    const inspection = await verifyDirectPayment(order, normalizedTxHash);
+
+    const paymentRecord = {
+      id: crypto.randomUUID(),
+      orderId,
+      txHash: inspection.txHash,
+      chainId: String(DIRECT_PAY_CHAIN_ID),
+      tokenAddress: DIRECT_PAY_USDC_ADDRESS,
+      fromAddress: inspection.fromAddress,
+      toAddress: inspection.toAddress,
+      amountBaseUnits: inspection.amountBaseUnits.toString(),
+      blockNumber: inspection.receipt.blockNumber ?? null,
+      status: 'confirmed',
+      createdAt: new Date().toISOString(),
+      confirmedAt: new Date().toISOString(),
+      rawReceipt: JSON.stringify(inspection.receipt),
+    };
+
+    insertPaymentRecord(paymentRecord);
+    markOrderPaid(orderId, inspection.fromAddress, 'paid');
+
+    res.locals.logContext = {
+      ...res.locals.logContext,
+      paymentId: paymentRecord.id,
+      wallet: inspection.fromAddress,
+      msg: 'order payment confirmed',
+    };
+
+    res.status(200).json({
+      orderId,
+      status: 'paid',
+      txHash: inspection.txHash,
+      amountUSDC: formatUsdcAmount(inspection.amountBaseUnits),
+      wallet: inspection.fromAddress,
+      merchantAddress: inspection.toAddress,
+      chainId: DIRECT_PAY_CHAIN_ID,
+      tokenAddress: DIRECT_PAY_USDC_ADDRESS,
+      blockNumber: inspection.receipt.blockNumber ?? null,
+      confirmedAt: paymentRecord.confirmedAt,
+    });
+  } catch (error) {
     return next(error);
   }
 });
@@ -667,9 +1105,106 @@ if (PAYOUT_PRIVATE_KEY) {
   console.warn('[WARN] PAYOUT_PRIVATE_KEY not set. On-chain payouts are disabled.');
 }
 
+import ccxt from 'ccxt';
+
+// --- Exchange Client Initialization ---
+const exchanges = {};
+if (process.env.BINANCE_API_KEY && process.env.BINANCE_SECRET_KEY) {
+  exchanges.binance = new ccxt.binance({
+    apiKey: process.env.BINANCE_API_KEY,
+    secret: process.env.BINANCE_SECRET_KEY,
+  });
+}
+if (process.env.OKX_API_KEY && process.env.OKX_SECRET_KEY) {
+  exchanges.okx = new ccxt.okx({
+    apiKey: process.env.OKX_API_KEY,
+    secret: process.env.OKX_SECRET_KEY,
+    password: process.env.OKX_PASSPHRASE,
+  });
+}
+
 // --- Admin Routes ---
 
 // WARNING: These endpoints are for admin use only and should be protected by a firewall or proper auth middleware.
+
+app.get('/admin/claims/pending', (req, res, next) => {
+  try {
+    const pendingClaims = db.prepare("SELECT * FROM claims WHERE status = 'received' ORDER BY createdAt DESC").all();
+    res.status(200).json(pendingClaims);
+  } catch (error) {
+    error.statusCode = 500;
+    return next(error);
+  }
+});
+
+app.post('/admin/claims/:id/verify', async (req, res, next) => {
+  const { id } = req.params;
+  res.locals.logContext.claimId = id;
+
+  try {
+    const claim = queries.getClaimById.get(id);
+    if (!claim) {
+      return res.status(404).json({ message: 'Claim not found' });
+    }
+
+    const order = queries.getOrderById.get(claim.orderId);
+    if (!order) {
+      return res.status(404).json({ message: 'Associated order not found' });
+    }
+
+    const exchangeClient = exchanges[order.exchange.toLowerCase()];
+    if (!exchangeClient) {
+      return res.status(400).json({ message: `Exchange '${order.exchange}' not configured or supported.` });
+    }
+
+    // This verification logic is adapted from the verify-claims.js script
+    const symbol = order.pair.replace('USDT', '/USDT');
+    const since = new Date(order.createdAt).getTime();
+    const trades = await exchangeClient.fetchMyTrades(symbol, since, 50);
+
+    res.status(200).json({ claim, order, trades });
+
+  } catch (error) {
+    console.error(`[ERROR] Verification for claim ${id} failed:`, error);
+    error.statusCode = 500;
+    return next(error);
+  }
+});
+
+app.post('/admin/claims/:id/approve', (req, res, next) => {
+  const { id } = req.params;
+  const { reason } = req.body ?? { reason: 'Manually approved by admin' };
+  res.locals.logContext.claimId = id;
+
+  try {
+    const result = queries.updateClaimStatus.run('approved', reason, id);
+    if (result.changes === 0) {
+      return res.status(404).json({ message: 'Claim not found or status unchanged.' });
+    }
+    res.status(200).json({ message: `Claim ${id} approved.` });
+  } catch (error) {
+    error.statusCode = 500;
+    return next(error);
+  }
+});
+
+app.post('/admin/claims/:id/reject', (req, res, next) => {
+  const { id } = req.params;
+  const { reason } = req.body ?? { reason: 'Manually rejected by admin' };
+  res.locals.logContext.claimId = id;
+
+  try {
+    const result = queries.updateClaimStatus.run('rejected', reason, id);
+    if (result.changes === 0) {
+      return res.status(404).json({ message: 'Claim not found or status unchanged.' });
+    }
+    res.status(200).json({ message: `Claim ${id} rejected.` });
+  } catch (error) {
+    error.statusCode = 500;
+    return next(error);
+  }
+});
+
 app.post('/admin/payout', async (req, res, next) => {
   const { claimId } = req.body ?? {};
   res.locals.logContext.claimId = claimId;
