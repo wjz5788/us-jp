@@ -163,6 +163,7 @@ const queries = {
   orderExists: db.prepare('SELECT id FROM orders WHERE id = ? LIMIT 1'),
   getClaimById: db.prepare('SELECT * FROM claims WHERE id = ?'),
   getOrderById: db.prepare('SELECT * FROM orders WHERE id = ?'),
+  getOrderByRef: db.prepare('SELECT * FROM orders WHERE orderRef = ? LIMIT 1'),
   updateClaimStatus: db.prepare('UPDATE claims SET status = ?, reason = ? WHERE id = ?'),
   insertPaymentRecord: db.prepare(`
     INSERT INTO payments(id, orderId, txHash, chainId, tokenAddress, fromAddress, toAddress, amountBaseUnits, blockNumber, status, createdAt, confirmedAt, rawReceipt)
@@ -707,6 +708,7 @@ const skus = baseSkus.map((sku) => ({
 }));
 
 const ALLOWED_PAYMENT_METHODS = new Set(['card', 'wallet', 'usdc']);
+const CLAIMABLE_ORDER_STATUSES = new Set(['active', 'liquidated']);
 
 function handleDirectPayOrder(req, res, next) {
   if (!DIRECT_PAY_ENABLED) {
@@ -1145,6 +1147,97 @@ app.get('/orders/history', (req, res, next) => {
     });
   } catch (error) {
     error.statusCode = 500;
+    return next(error);
+  }
+});
+
+// Verify whether an order is eligible for claim
+app.get('/claims/verify', (req, res, next) => {
+  const { wallet, orderId, exchange } = req.query;
+
+  if (!wallet || typeof wallet !== 'string') {
+    const error = new Error('Missing wallet address');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  if (!orderId || typeof orderId !== 'string') {
+    const error = new Error('Missing orderId');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  const normalizedWallet = normalizeAddress(wallet);
+  if (!normalizedWallet) {
+    const error = new Error('Invalid wallet address');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  try {
+    let order = queries.getOrderById.get(orderId);
+    if (!order) {
+      order = queries.getOrderByRef.get(orderId);
+    }
+
+    if (!order) {
+      const error = new Error('Order not found');
+      error.statusCode = 404;
+      return next(error);
+    }
+
+    const storedWallet = normalizeAddress(order.wallet);
+    if (!storedWallet || storedWallet.toLowerCase() !== normalizedWallet.toLowerCase()) {
+      const error = new Error('Order does not belong to the wallet');
+      error.statusCode = 403;
+      return next(error);
+    }
+
+    const normalizedExchangeFilter =
+      typeof exchange === 'string' && exchange.trim()
+        ? exchange.trim().toLowerCase()
+        : null;
+    if (
+      normalizedExchangeFilter &&
+      (order.exchange ?? '').toLowerCase() !== normalizedExchangeFilter
+    ) {
+      const error = new Error('Order exchange does not match the request');
+      error.statusCode = 409;
+      return next(error);
+    }
+
+    const payment = getLatestPaymentForOrder(order.id);
+    const normalizedStatus = (order.status ?? '').toLowerCase();
+    const isClaimable = CLAIMABLE_ORDER_STATUSES.has(normalizedStatus);
+    const responsePayload = {
+      orderId: order.id,
+      orderRef: order.orderRef,
+      wallet: storedWallet,
+      exchange: order.exchange,
+      pair: order.pair,
+      status: order.status,
+      premium: Number(order.premium ?? 0),
+      payout: Number(order.payout ?? 0),
+      createdAt: order.createdAt,
+      isClaimable,
+      claimableReason: isClaimable ? '订单状态允许提交理赔' : '订单状态尚未达到理赔条件',
+      latestPayment: payment
+        ? {
+            txHash: payment.txHash,
+            status: payment.status,
+            chainId: Number(payment.chainId),
+            tokenAddress: payment.tokenAddress,
+            amountUSDC: formatUsdcAmount(BigInt(payment.amountBaseUnits)),
+            blockNumber: payment.blockNumber ?? null,
+            confirmedAt: payment.confirmedAt ?? null,
+            createdAt: payment.createdAt ?? null,
+          }
+        : null,
+    };
+
+    res.status(200).json(responsePayload);
+  } catch (error) {
+    error.statusCode = error.statusCode ?? 500;
     return next(error);
   }
 });

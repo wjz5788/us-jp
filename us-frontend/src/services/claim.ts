@@ -27,6 +27,30 @@ export interface ClaimStatusResponse {
   errorMessage?: string;
 }
 
+export interface ClaimOrderVerificationResponse {
+  orderId: string;
+  orderRef: string;
+  wallet: string;
+  exchange: string;
+  pair: string;
+  status: string;
+  premium: number;
+  payout: number;
+  createdAt: string;
+  isClaimable: boolean;
+  claimableReason?: string;
+  latestPayment?: {
+    txHash: string;
+    status: string;
+    chainId: number;
+    tokenAddress: string;
+    amountUSDC: number;
+    blockNumber: number | null;
+    confirmedAt: string | null;
+    createdAt: string | null;
+  } | null;
+}
+
 export async function createClaim(payload: ClaimPayload): Promise<ClaimResponse> {
   // In a real app, the idempotency key might be managed more formally
   const idempotencyKey = crypto.randomUUID();
@@ -130,6 +154,29 @@ export async function getClaimStatus(claimId: string): Promise<ClaimStatusRespon
     
     throw new Error(errorMessage);
   }
+}
+
+export interface VerifyClaimOrderParams {
+  orderId: string;
+  wallet: string;
+  exchange?: string;
+}
+
+export async function verifyClaimOrder(params: VerifyClaimOrderParams): Promise<ClaimOrderVerificationResponse> {
+  const search = new URLSearchParams();
+  search.set('orderId', params.orderId);
+  search.set('wallet', params.wallet);
+  if (params.exchange) {
+    search.set('exchange', params.exchange);
+  }
+
+  const response = await fetch(`${API_BASE_URL}/claims/verify?${search.toString()}`);
+  if (!response.ok) {
+    const message = await response.text().catch(() => '');
+    throw new Error(message || '订单验证失败');
+  }
+
+  return (await response.json()) as ClaimOrderVerificationResponse;
 }
 
 /**

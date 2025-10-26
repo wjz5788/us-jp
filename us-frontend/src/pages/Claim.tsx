@@ -1,7 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { createClaim, type ClaimPayload, getClaimStatus, mockGetClaimStatus, type ClaimStatusResponse } from '../services/claim';
-import { verifyOrder, mockVerifyOrder } from '../services/verification';
+import {
+  createClaim,
+  type ClaimPayload,
+  getClaimStatus,
+  mockGetClaimStatus,
+  type ClaimStatusResponse,
+  verifyClaimOrder,
+  type ClaimOrderVerificationResponse,
+} from '../services/claim';
 import { submitPayout, mockSubmitPayout, type PayoutRequest } from '../services/payout';
+
+const EXCHANGES = [
+  { value: 'binance', label: 'Binance' },
+  { value: 'okx', label: 'OKX' },
+  { value: 'bybit', label: 'Bybit' },
+];
 
 export function ClaimPage() {
   const [orderId, setOrderId] = useState('');
@@ -13,11 +26,12 @@ export function ClaimPage() {
   const [isProcessingPayout, setIsProcessingPayout] = useState(false);
   const [message, setMessage] = useState('');
   const [messageType, setMessageType] = useState(''); // 'success' or 'error'
-  const [verificationResult, setVerificationResult] = useState<any>(null);
+  const [orderVerification, setOrderVerification] = useState<ClaimOrderVerificationResponse | null>(null);
   const [claimResult, setClaimResult] = useState<any>(null);
   const [payoutResult, setPayoutResult] = useState<any>(null);
   const [claimStatus, setClaimStatus] = useState<ClaimStatusResponse | null>(null);
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
+  const [selectedExchange, setSelectedExchange] = useState(EXCHANGES[0].value);
 
   // 自动连接钱包功能
   useEffect(() => {
@@ -54,13 +68,16 @@ export function ClaimPage() {
   };
 
   const handleVerifyOrder = async () => {
-    if (!orderId.trim()) {
+    const trimmedOrderId = orderId.trim();
+    const trimmedWallet = wallet.trim();
+
+    if (!trimmedOrderId) {
       setMessage('请输入订单号');
       setMessageType('error');
       return;
     }
 
-    if (!wallet.trim()) {
+    if (!trimmedWallet) {
       setMessage('请先连接钱包');
       setMessageType('error');
       return;
@@ -68,33 +85,30 @@ export function ClaimPage() {
 
     setIsVerifying(true);
     setMessage('');
-    setVerificationResult(null);
+    setOrderVerification(null);
 
     try {
-      // 在开发环境中使用mock验证，生产环境使用真实API
-      const verifyFunction = process.env.NODE_ENV === 'development' ? mockVerifyOrder : verifyOrder;
-      
-      const result = await verifyFunction({
-        orderRef: orderId,
-        wallet: wallet,
-        exchange: 'binance', // 默认交易所，实际应用中应该让用户选择
-        pair: 'BTCUSDT' // 默认交易对
+      const result = await verifyClaimOrder({
+        orderId: trimmedOrderId,
+        wallet: trimmedWallet,
+        exchange: selectedExchange,
       });
 
-      setVerificationResult(result);
-      
-      if (result.isValid) {
-        setMessage('订单验证通过！');
+      setOrderVerification(result);
+
+      if (result.isClaimable) {
+        setMessage('订单验证通过，可提交理赔。');
         setMessageType('success');
-        // 自动填充证据哈希（实际应用中应该从验证结果中获取）
-        setEvidenceHash(`evidence_${orderId}_${Date.now()}`);
+        if (!evidenceHash) {
+          setEvidenceHash(`evidence_${trimmedOrderId}_${Date.now()}`);
+        }
       } else {
-        setMessage(`订单验证失败：${result.errorMessage || '订单不存在或不符合理赔条件'}`);
+        setMessage(result.claimableReason || '订单暂不符合理赔条件');
         setMessageType('error');
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error verifying order:', error);
-      setMessage('订单验证失败，请检查订单号是否正确');
+      setMessage(error?.message ?? '订单验证失败，请检查信息是否正确');
       setMessageType('error');
     } finally {
       setIsVerifying(false);
@@ -104,8 +118,8 @@ export function ClaimPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     
-    if (!verificationResult?.isValid) {
-      setMessage('请先验证订单');
+    if (!orderVerification?.isClaimable) {
+      setMessage(orderVerification ? '该订单当前状态不可理赔' : '请先验证订单');
       setMessageType('error');
       return;
     }
@@ -115,7 +129,7 @@ export function ClaimPage() {
     
     try {
       const payload: ClaimPayload = {
-        orderId: orderId.trim(),
+        orderId: orderVerification.orderId,
         wallet: wallet.trim(),
         evidenceHash: evidenceHash.trim(),
         reason,
@@ -236,6 +250,80 @@ export function ClaimPage() {
               required
             />
           </div>
+
+          <div className="mb-4">
+            <label className="block text-sm font-medium text-slate-300 mb-2">
+              Exchange
+            </label>
+            <select
+              value={selectedExchange}
+              onChange={(e) => setSelectedExchange(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-md text-white"
+            >
+              {EXCHANGES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="mb-6 flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+            <p className="text-sm text-slate-400">
+              验证订单后才能提交理赔，请确保使用与订单相同的钱包。
+            </p>
+            <button
+              type="button"
+              onClick={handleVerifyOrder}
+              disabled={isVerifying}
+              className="rounded-md bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:bg-slate-600"
+            >
+              {isVerifying ? '验证中...' : '验证订单'}
+            </button>
+          </div>
+
+          {orderVerification && (
+            <div className="mb-6 rounded-xl border border-slate-700 bg-slate-900/60 p-4 text-sm text-slate-200">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs text-slate-400">订单号</div>
+                  <div className="font-mono break-all">{orderVerification.orderId}</div>
+                </div>
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                    orderVerification.isClaimable
+                      ? 'bg-emerald-900 text-emerald-200'
+                      : 'bg-amber-900 text-amber-200'
+                  }`}
+                >
+                  {orderVerification.isClaimable ? '可提交理赔' : '暂不可理赔'}
+                </span>
+              </div>
+              <div className="mt-3 grid gap-3 md:grid-cols-3">
+                <div>
+                  <div className="text-xs text-slate-400">交易所 / 交易对</div>
+                  <div className="text-white">
+                    {orderVerification.exchange?.toUpperCase() || '--'} / {orderVerification.pair}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-400">保费 / 赔付</div>
+                  <div className="text-white">
+                    {(orderVerification.premium / 100).toFixed(4)} / {(orderVerification.payout / 100).toFixed(4)} USDC
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-400">订单状态</div>
+                  <div className="text-white">{orderVerification.status}</div>
+                </div>
+              </div>
+              {!orderVerification.isClaimable && (
+                <p className="mt-2 text-xs text-amber-300">
+                  {orderVerification.claimableReason || '请联系支持团队确认理赔条件'}
+                </p>
+              )}
+            </div>
+          )}
           
           <div className="mb-4">
             <label className="block text-sm font-medium text-slate-300 mb-2">
@@ -269,7 +357,7 @@ export function ClaimPage() {
           
           <button 
             type="submit" 
-            disabled={isLoading}
+            disabled={isLoading || !orderVerification?.isClaimable}
             className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-blue-800 text-white font-bold py-2 px-4 rounded transition-colors"
           >
             {isLoading ? 'Submitting...' : 'Submit Claim'}
