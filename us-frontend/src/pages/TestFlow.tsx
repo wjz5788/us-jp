@@ -55,7 +55,7 @@ export function TestFlowPage() {
         pair: 'BTC/USDT',
         orderRef: `mock-order-${Date.now()}`,
         wallet: wallet,
-        premium: 10, // 10 USDC
+        premium: 1, // 0.01 USDC
         payout: 200, // 200 USDC
         paymentMethod: 'usdc',
         paymentMethodUsed: 'usdc',

@@ -18,7 +18,7 @@ const UX_PRODUCTS = [
   { 
     id: "OKX-DAY-100", 
     name: makeLocalizedMessage("当日爆仓保 · 定额赔付 100 USDT", "Same-day liquidation cover · Flat payout 100 USDT"), 
-    premium: makeLocalizedMessage("10 USDC", "10 USDC"), 
+    premium: makeLocalizedMessage("0.01 USDC", "0.01 USDC"), 
     leverageCap: makeLocalizedMessage("≤ 20x", "≤ 20x"), 
     payoutCap: makeLocalizedMessage("100 USDT", "100 USDT"), 
     waitPeriod: makeLocalizedMessage("30 分钟等待期", "30-minute waiting period"), 
@@ -26,7 +26,7 @@ const UX_PRODUCTS = [
   { 
     id: "BINANCE-DAY-500", 
     name: makeLocalizedMessage("当日爆仓保 · 定额赔付 500 USDT", "Same-day liquidation cover · Flat payout 500 USDT"), 
-    premium: makeLocalizedMessage("50 USDC", "50 USDC"), 
+    premium: makeLocalizedMessage("0.01 USDC", "0.01 USDC"), 
     leverageCap: makeLocalizedMessage("≤ 15x", "≤ 15x"), 
     payoutCap: makeLocalizedMessage("500 USDT", "500 USDT"), 
     waitPeriod: makeLocalizedMessage("30 分钟等待期", "30-minute waiting period"), 
@@ -34,7 +34,7 @@ const UX_PRODUCTS = [
   { 
     id: "BYBIT-DAY-200", 
     name: makeLocalizedMessage("当日爆仓保 · 定额赔付 200 USDT", "Same-day liquidation cover · Flat payout 200 USDT"), 
-    premium: makeLocalizedMessage("20 USDC", "20 USDC"), 
+    premium: makeLocalizedMessage("0.01 USDC", "0.01 USDC"), 
     leverageCap: makeLocalizedMessage("≤ 25x", "≤ 25x"), 
     payoutCap: makeLocalizedMessage("200 USDT", "200 USDT"), 
     waitPeriod: makeLocalizedMessage("30 分钟等待期", "30-minute waiting period"), 

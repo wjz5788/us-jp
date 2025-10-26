@@ -86,7 +86,8 @@ export function CreateOrderPage() {
       const uniqueOrderId = `order_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
       
       // 执行智能支付
-      const paymentResult = await paymentService.smartPayment(selectedSku.premium, uniqueOrderId);
+      const premiumInUSDC = (selectedSku.premium ?? 0) / 100;
+      const paymentResult = await paymentService.smartPayment(premiumInUSDC, uniqueOrderId);
       
       if (!paymentResult.success) {
         throw new Error(paymentResult.error || 'USDC支付失败');
@@ -251,9 +252,9 @@ export function CreateOrderPage() {
                 <div className="text-slate-300">产品名称:</div>
                 <div className="text-white">{selectedSku.title}</div>
                 <div className="text-slate-300">保费:</div>
-                <div className="text-white">{selectedSku.premium} USDC</div>
+                <div className="text-white">{(selectedSku.premium / 100).toFixed(2)} USDC</div>
                 <div className="text-slate-300">赔付金额:</div>
-                <div className="text-white">{selectedSku.payout} USDC</div>
+                <div className="text-white">{(selectedSku.payout / 100).toFixed(2)} USDC</div>
                 <div className="text-slate-300">交易所:</div>
                 <div className="text-white">{selectedSku.exchange}</div>
               </div>

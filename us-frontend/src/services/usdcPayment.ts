@@ -4,7 +4,7 @@ import { base } from 'viem/chains';
 // 合约地址配置
 export const CONTRACT_ADDRESSES = {
   // LeverageGuardV3 合约地址（部署后需要更新）
-  LEVERAGE_GUARD: '0x...', // TODO: 部署后更新
+  LEVERAGE_GUARD: '0x2af5cE1fD7Bc381d993055897B96EdBccE49EBf4', // CheckoutUSDC合约地址
   
   // USDC 代币地址 (Base 主网)
   USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',

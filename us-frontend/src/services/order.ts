@@ -12,6 +12,8 @@ export interface OrderPayload {
   paymentMethod: 'wallet' | 'card' | 'usdc'; // Payment method
   transactionHash?: string; // USDC transaction hash
   paymentMethodUsed?: 'permit2' | 'usdc'; // Specific payment method used
+  testPremiumUSDC?: number;
+  testPayoutUSDC?: number;
 }
 
 export interface OrderResponse {

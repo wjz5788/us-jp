@@ -35,7 +35,7 @@ export function Permit2BuyButton({ sku, onPaymentComplete, onPaymentError }: Per
       const orderId = `order_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
       
       // 保费金额（USDC，6位小数）
-      const premiumAmount = sku.premium; // 假设保费已经是USDC金额
+      const premiumAmount = (sku.premium ?? 0) / 100;
       
       setPaymentStatus('检查钱包支持...');
       

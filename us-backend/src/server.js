@@ -50,6 +50,18 @@ let DIRECT_PAY_USDC_ADDRESS = DIRECT_PAY_USDC_ADDRESS_ENV;
 let DIRECT_PAY_RECIPIENT_ADDRESS = DIRECT_PAY_RECIPIENT_ENV;
 let DIRECT_PAY_ENABLED = true;
 
+const ORDER_TEST_OVERRIDE_ENABLED = process.env.ALLOW_TEST_PREMIUM_OVERRIDE === 'true';
+const ORDER_TEST_OVERRIDE_MAX_CENTS_RAW = Number.parseInt(process.env.TEST_PREMIUM_OVERRIDE_MAX_CENTS ?? '100000', 10);
+const ORDER_TEST_OVERRIDE_MAX_CENTS = Number.isFinite(ORDER_TEST_OVERRIDE_MAX_CENTS_RAW) && ORDER_TEST_OVERRIDE_MAX_CENTS_RAW > 0
+  ? ORDER_TEST_OVERRIDE_MAX_CENTS_RAW
+  : 100000; // default = 1000.00 USDC in cents
+const ORDER_TEST_OVERRIDE_WALLETS = new Set(
+  (process.env.TEST_PREMIUM_OVERRIDE_WALLETS ?? '')
+    .split(',')
+    .map((item) => parseTestWallet(item))
+    .filter((addr) => addr)
+);
+
 try {
   DIRECT_PAY_USDC_ADDRESS = ethers.getAddress(DIRECT_PAY_USDC_ADDRESS_ENV);
 } catch (error) {
@@ -384,6 +396,48 @@ function formatUsdcAmount(baseUnits) {
   return Number(ethers.formatUnits(baseUnits, DIRECT_PAY_DECIMALS));
 }
 
+function parseUsdTestAmountToCents(input) {
+  if (input === null || input === undefined) {
+    return null;
+  }
+  const asString =
+    typeof input === 'number'
+      ? input.toString()
+      : typeof input === 'string'
+        ? input.trim()
+        : null;
+  if (!asString) {
+    return null;
+  }
+  const parsed = Number(asString);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return null;
+  }
+  const cents = Math.round(parsed * 100);
+  return cents > 0 ? cents : null;
+}
+
+function parseTestWallet(value) {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+  try {
+    return ethers.getAddress(value.trim());
+  } catch {
+    return null;
+  }
+}
+
+function canUseTestOverride(wallet) {
+  if (!ORDER_TEST_OVERRIDE_ENABLED || !wallet) {
+    return false;
+  }
+  if (ORDER_TEST_OVERRIDE_WALLETS.size === 0) {
+    return true;
+  }
+  return ORDER_TEST_OVERRIDE_WALLETS.has(wallet);
+}
+
 function normalizeAddress(address) {
   if (!address || typeof address !== 'string') {
     return null;
@@ -499,19 +553,6 @@ async function verifyDirectPayment(order, txHash) {
   return inspection;
 }
 
-function toInteger(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.trunc(value);
-  }
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return Math.trunc(parsed);
-    }
-  }
-  return 0;
-}
-
 function appendLog(entry) {
   const line = JSON.stringify(entry);
   fs.appendFileSync(LOG_PATH, `${line}\n`, { encoding: 'utf8' });
@@ -591,10 +632,31 @@ app.use((req, res, next) => {
 
 // --- Routes (logic is now secure) ---
 
-const skus = [
-  { id: 'DAY_24H_FIXED', title: 'DAY_24H_FIXED', premium: 5000, payout: 100000, exchange: 'binance' },
-  { id: 'DAY_24H_OKX', title: 'DAY_24H_OKX', premium: 4000, payout: 80000, exchange: 'okx' },
+const baseSkus = [
+  { id: 'DAY_24H_FIXED', title: 'DAY_24H_FIXED', premium: 1, payout: 100000, exchange: 'binance' },
+  { id: 'DAY_24H_OKX', title: 'DAY_24H_OKX', premium: 1, payout: 80000, exchange: 'okx' },
 ];
+
+const SKU_PREMIUM_OVERRIDE_CENTS = (() => {
+  const overrideValue = process.env.SKU_TEST_PREMIUM_USDC;
+  if (!overrideValue) {
+    return null;
+  }
+  const cents = parseUsdTestAmountToCents(overrideValue);
+  if (!cents) {
+    console.warn('[skus] Invalid SKU_TEST_PREMIUM_USDC value, ignoring override');
+    return null;
+  }
+  console.warn(`[skus] Premium override active: $${(cents / 100).toFixed(2)} USDC`);
+  return cents;
+})();
+
+const skus = baseSkus.map((sku) => ({
+  ...sku,
+  premium: SKU_PREMIUM_OVERRIDE_CENTS ?? sku.premium,
+}));
+
+const ALLOWED_PAYMENT_METHODS = new Set(['card', 'wallet', 'usdc']);
 
 function handleDirectPayOrder(req, res, next) {
   if (!DIRECT_PAY_ENABLED) {
@@ -703,19 +765,72 @@ app.post('/orders', (req, res, next) => {
     pair,
     orderRef,
     wallet,
-    premium,
-    payout,
     paymentMethod,
   } = req.body ?? {};
 
-  if (!skuId || !exchange || !pair || !orderRef || !wallet || !paymentMethod) {
+  const normalizedWallet = normalizeAddress(wallet);
+  const sanitizedExchange = typeof exchange === 'string' ? exchange.trim() : '';
+  const sanitizedPair = typeof pair === 'string' ? pair.trim().toUpperCase() : '';
+  const sanitizedOrderRef = typeof orderRef === 'string' ? orderRef.trim() : '';
+  const normalizedPaymentMethod = typeof paymentMethod === 'string' ? paymentMethod.toLowerCase() : '';
+
+  if (!skuId || !sanitizedExchange || !sanitizedPair || !sanitizedOrderRef || !normalizedPaymentMethod) {
     const error = new Error('Missing required fields');
     error.statusCode = 400;
     return next(error);
   }
 
+  if (!normalizedWallet) {
+    const error = new Error('Invalid wallet address');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  if (!ALLOWED_PAYMENT_METHODS.has(normalizedPaymentMethod)) {
+    const error = new Error('Unsupported payment method');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  const matchedSku = skus.find((sku) => sku.id === skuId);
+  if (!matchedSku) {
+    const error = new Error('Invalid skuId');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  let premiumCents = matchedSku.premium;
+  let payoutCents = matchedSku.payout;
+
+  const testOverrideAllowed = canUseTestOverride(normalizedWallet) && normalizedPaymentMethod === 'usdc';
+  if (testOverrideAllowed) {
+    const overridePremium = parseUsdTestAmountToCents(req.body?.testPremiumUSDC);
+    if (overridePremium !== null) {
+      premiumCents = Math.min(Math.max(overridePremium, 1), ORDER_TEST_OVERRIDE_MAX_CENTS);
+    }
+    const overridePayout = parseUsdTestAmountToCents(req.body?.testPayoutUSDC);
+    if (overridePayout !== null) {
+      payoutCents = Math.min(Math.max(overridePayout, premiumCents), ORDER_TEST_OVERRIDE_MAX_CENTS);
+    }
+  }
+
+  if (premiumCents <= 0) {
+    const error = new Error('Invalid premium value');
+    error.statusCode = 400;
+    return next(error);
+  }
+
   const now = new Date().toISOString();
-  const reqHash = hashJson({ skuId, exchange, pair, orderRef, wallet, premium, payout, paymentMethod });
+  const reqHash = hashJson({
+    skuId,
+    exchange: sanitizedExchange,
+    pair: sanitizedPair,
+    orderRef: sanitizedOrderRef,
+    wallet: normalizedWallet,
+    premium: premiumCents,
+    payout: payoutCents,
+    paymentMethod: normalizedPaymentMethod,
+  });
   
   try {
     const existing = getIdempotencyRecord(idempoKey, '/orders');
@@ -731,7 +846,7 @@ app.post('/orders', (req, res, next) => {
       res.locals.logContext = {
         ...res.locals.logContext,
         orderId: replay.orderId,
-        wallet,
+        wallet: normalizedWallet,
         skuId,
         msg: 'idempotent replay',
       };
@@ -747,13 +862,13 @@ app.post('/orders', (req, res, next) => {
     const transaction = db.transaction(() => {
       insertOrderRecord({
         id: orderId,
-        wallet,
+        wallet: normalizedWallet,
         skuId,
-        exchange,
-        pair,
-        orderRef,
-        premium: toInteger(premium),
-        payout: toInteger(payout),
+        exchange: sanitizedExchange,
+        pair: sanitizedPair,
+        orderRef: sanitizedOrderRef,
+        premium: premiumCents,
+        payout: payoutCents,
         status: 'created',
         createdAt: now,
       });
@@ -764,9 +879,9 @@ app.post('/orders', (req, res, next) => {
     res.locals.logContext = {
       ...res.locals.logContext,
       orderId,
-      wallet,
+      wallet: normalizedWallet,
       skuId,
-      msg: 'order created',
+      msg: testOverrideAllowed ? 'order created (test premium)' : 'order created',
     };
 
     res.status(201).json(responsePayload);

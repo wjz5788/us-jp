@@ -4,6 +4,8 @@ import { getSkus, type Sku } from '../services/catalog';
 import { createOrder, type OrderPayload, type OrderResponse } from '../services/order';
 import { createUSDCPaymentService, type PaymentResult } from '../services/usdcPayment';
 
+const ENABLE_TEST_PREMIUM_OVERRIDE = import.meta.env.VITE_ENABLE_TEST_PREMIUM_OVERRIDE === 'true';
+
 /**
  * 完整购买流程测试页面
  * 功能：产品选择 → 订单创建 → USDC支付 → 支付确认 → 订单状态查询
@@ -22,6 +24,8 @@ export function CompletePurchaseFlowPage() {
   const [orderResult, setOrderResult] = useState<OrderResponse | null>(null);
   const [paymentResult, setPaymentResult] = useState<PaymentResult | null>(null);
   const [error, setError] = useState('');
+  const [testPremiumUSDC, setTestPremiumUSDC] = useState('');
+  const [paymentAmountUSDC, setPaymentAmountUSDC] = useState<number | null>(null);
 
   // 加载产品列表
   useEffect(() => {
@@ -71,6 +75,13 @@ export function CompletePurchaseFlowPage() {
     try {
       setLoading(true);
       setError('');
+      const basePremiumUSDC = selectedSku.premium / 100;
+      const overridePremiumRaw = ENABLE_TEST_PREMIUM_OVERRIDE ? Number.parseFloat(testPremiumUSDC) : NaN;
+      const overridePremiumUSDC =
+        ENABLE_TEST_PREMIUM_OVERRIDE && Number.isFinite(overridePremiumRaw) && overridePremiumRaw > 0
+          ? Number(overridePremiumRaw.toFixed(6))
+          : undefined;
+      const premiumForPaymentUSDC = overridePremiumUSDC ?? basePremiumUSDC;
       
       const orderPayload: OrderPayload = {
         skuId: selectedSku.id,
@@ -82,9 +93,13 @@ export function CompletePurchaseFlowPage() {
         payout: selectedSku.payout,
         paymentMethod: 'usdc'
       };
+      if (overridePremiumUSDC !== undefined) {
+        orderPayload.testPremiumUSDC = premiumForPaymentUSDC;
+      }
 
       const result = await createOrder(orderPayload);
       setOrderResult(result);
+       setPaymentAmountUSDC(premiumForPaymentUSDC);
       setCurrentStep(3);
       console.log('订单创建成功:', result);
     } catch (err) {
@@ -107,8 +122,9 @@ export function CompletePurchaseFlowPage() {
       setError('');
 
       const paymentService = createUSDCPaymentService(ethereumProvider);
+      const amountToPay = paymentAmountUSDC ?? (selectedSku.premium / 100);
       const result = await paymentService.smartPayment(
-        selectedSku.premium,
+        amountToPay,
         orderResult.orderId
       );
 
@@ -153,6 +169,10 @@ export function CompletePurchaseFlowPage() {
     setPaymentResult(null);
     setError('');
     setOrderRef('');
+    setPaymentAmountUSDC(null);
+    if (ENABLE_TEST_PREMIUM_OVERRIDE) {
+      setTestPremiumUSDC('');
+    }
   };
 
   return (
@@ -301,6 +321,24 @@ export function CompletePurchaseFlowPage() {
             </div>
           </div>
 
+          {ENABLE_TEST_PREMIUM_OVERRIDE && (
+            <div className="mb-6">
+              <label className="block text-slate-300 mb-2">测试保费（USDC）:</label>
+              <input
+                type="number"
+                min="0.000001"
+                step="0.000001"
+                value={testPremiumUSDC}
+                onChange={(e) => setTestPremiumUSDC(e.target.value)}
+                placeholder="例如：0.01（留空则使用SKU价格）"
+                className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-white"
+              />
+              <p className="text-xs text-slate-400 mt-1">
+                仅用于内部联调，输入小额USDC即可覆盖链上支付金额，订单仍会记录SKU信息。
+              </p>
+            </div>
+          )}
+
           <button
             onClick={handleCreateOrder}
             disabled={loading || !selectedSku}
@@ -323,6 +361,9 @@ export function CompletePurchaseFlowPage() {
               <div>订单ID: <span className="font-mono">{orderResult.orderId}</span></div>
               <div>状态: <span className="text-yellow-400">{orderResult.status}</span></div>
               <div>创建时间: {new Date(orderResult.createdAt).toLocaleString()}</div>
+              <div>
+                支付金额: {(paymentAmountUSDC ?? (selectedSku?.premium ?? 0) / 100).toFixed(4)} USDC
+              </div>
             </div>
           </div>
 
