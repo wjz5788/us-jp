@@ -1,342 +1,425 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { fetchOrderHistory, type OrderHistoryItem } from '../services/order';
 import { useWallet } from '../contexts/WalletContext';
+import {
+  fetchOrderHistory,
+  type OrderHistoryItem,
+  type OrderHistoryResponse,
+} from '../services/order';
 
-/**
- * 订单历史页面组件
- * 显示用户的所有订单历史记录，支持搜索和筛选
- */
+const STATUS_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'pending_payment', label: '待支付' },
+  { value: 'pending', label: '待处理' },
+  { value: 'created', label: '已创建' },
+  { value: 'paid', label: '已支付' },
+  { value: 'active', label: '生效中' },
+  { value: 'expired', label: '已过期' },
+  { value: 'liquidated', label: '已爆仓' },
+  { value: 'claimed', label: '已理赔' },
+];
+
+const PAGE_SIZE = 10;
+
 export function OrderHistoryPage() {
-  // 钱包连接状态
-  const { account, isConnected } = useWallet();
   const navigate = useNavigate();
-  
-  // 状态管理
-  const [orders, setOrders] = useState<OrderHistoryItem[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [filterStatus, setFilterStatus] = useState<string>('all');
-  const [searchTerm, setSearchTerm] = useState('');
+  const { account, isConnected } = useWallet();
 
-  // 监听钱包连接状态变化
+  const [ordersResponse, setOrdersResponse] = useState<OrderHistoryResponse | null>(null);
+  const [selectedStatuses, setSelectedStatuses] = useState<string[]>([]);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [selectedOrder, setSelectedOrder] = useState<OrderHistoryItem | null>(null);
+
+  const handleStatusToggle = (status: string) => {
+    setSelectedStatuses((prev) =>
+      prev.includes(status) ? prev.filter((s) => s !== status) : [...prev, status]
+    );
+  };
+
+  const normalizeDate = (value: string, endOfDay = false) => {
+    if (!value) return undefined;
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return undefined;
+    if (endOfDay) {
+      date.setHours(23, 59, 59, 999);
+    } else {
+      date.setHours(0, 0, 0, 0);
+    }
+    return date.toISOString();
+  };
+
+  const loadOrders = useCallback(
+    async (targetPage = page) => {
+      if (!account) return;
+      setLoading(true);
+      setError('');
+      try {
+        const response = await fetchOrderHistory({
+          wallet: account,
+          page: targetPage,
+          pageSize: PAGE_SIZE,
+          status: selectedStatuses,
+          search: searchTerm.trim() || undefined,
+          from: normalizeDate(dateFrom, false),
+          to: normalizeDate(dateTo, true),
+        });
+        setOrdersResponse(response);
+        setPage(response.meta.page);
+      } catch (err: any) {
+        console.error('获取订单失败:', err);
+        setError(err.message || '获取订单失败');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [account, dateFrom, dateTo, page, searchTerm, selectedStatuses]
+  );
+
   useEffect(() => {
     if (isConnected && account) {
-      handleSearch();
+      setPage(1);
+      loadOrders(1);
     }
-  }, [isConnected, account]);
+  }, [isConnected, account, loadOrders]);
 
-  /**
-   * 处理搜索操作
-   * @param e 可选的事件对象
-   */
-  const handleSearch = async (e?: React.FormEvent) => {
-    if (e) {
-      e.preventDefault();
-    }
-    
-    // 验证钱包地址
-    if (!account?.trim()) {
-      setError('请先连接钱包');
-      return;
-    }
-    
-    setIsLoading(true);
-    setError('');
-    
-    try {
-      // 调用API获取订单历史
-      const result = await fetchOrderHistory(account);
-      setOrders(result);
-    } catch (err: any) {
-      console.error('获取订单失败:', err);
-      setError(err.message || '获取订单失败');
-    } finally {
-      setIsLoading(false);
+  const totalPages = useMemo(() => {
+    if (!ordersResponse) return 1;
+    return Math.max(1, Math.ceil(ordersResponse.meta.total / ordersResponse.meta.pageSize));
+  }, [ordersResponse]);
+
+  const handleApplyFilters = () => {
+    setPage(1);
+    loadOrders(1);
+  };
+
+  const handleClearFilters = () => {
+    setSelectedStatuses([]);
+    setSearchTerm('');
+    setDateFrom('');
+    setDateTo('');
+    setPage(1);
+    if (account) {
+      loadOrders(1);
     }
   };
 
-  /**
-   * 查看订单详情
-   * @param orderId 订单ID
-   */
-  const handleViewOrder = (orderId: string) => {
-    navigate(`/order/${orderId}`);
-  };
+  const formatCurrency = (amount: number) => (amount / 100).toFixed(4);
+  const formatDateTime = (value: string) =>
+    new Date(value).toLocaleString('zh-CN', { hour12: false });
 
-  /**
-   * 创建理赔申请
-   * @param orderId 订单ID
-   */
-  const handleCreateClaim = (orderId: string) => {
-    navigate(`/claim/${orderId}`);
-  };
-
-  /**
-   * 格式化金额显示
-   * @param amount 金额（分单位）
-   * @returns 格式化后的金额字符串
-   */
-  const formatCurrency = (amount: number) => {
-    return (amount / 100).toFixed(2);
-  };
-
-  /**
-   * 格式化日期显示
-   * @param dateString 日期字符串
-   * @returns 格式化后的日期字符串
-   */
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleString('zh-CN');
-  };
-
-  /**
-   * 根据状态获取对应的颜色样式
-   * @param status 订单状态
-   * @returns Tailwind CSS类名
-   */
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'active':
-        return 'bg-green-900 text-green-200';
-      case 'created':
-        return 'bg-blue-900 text-blue-200';
-      case 'pending':
-        return 'bg-yellow-900 text-yellow-200';
-      case 'expired':
-        return 'bg-gray-900 text-gray-200';
-      case 'liquidated':
-        return 'bg-red-900 text-red-200';
-      case 'claimed':
-        return 'bg-purple-900 text-purple-200';
-      case 'paid':
-        return 'bg-green-900 text-green-200';
-      default:
-        return 'bg-slate-700 text-slate-300';
-    }
-  };
-
-  /**
-   * 获取状态对应的中文文本
-   * @param status 订单状态
-   * @returns 中文状态文本
-   */
-  const getStatusText = (status: string) => {
-    const statusMap: Record<string, string> = {
-      'active': '生效中',
-      'created': '已创建',
-      'pending': '待处理',
-      'expired': '已过期',
-      'liquidated': '已爆仓',
-      'claimed': '已理赔',
-      'paid': '已赔付'
+  const getStatusBadge = (status: string) => {
+    const map: Record<string, { label: string; className: string }> = {
+      pending_payment: { label: '待支付', className: 'bg-amber-900 text-amber-200' },
+      pending: { label: '待处理', className: 'bg-amber-900 text-amber-200' },
+      created: { label: '已创建', className: 'bg-slate-800 text-slate-200' },
+      paid: { label: '已支付', className: 'bg-emerald-900 text-emerald-200' },
+      active: { label: '生效中', className: 'bg-blue-900 text-blue-200' },
+      expired: { label: '已过期', className: 'bg-slate-700 text-slate-200' },
+      liquidated: { label: '已爆仓', className: 'bg-rose-900 text-rose-200' },
+      claimed: { label: '已理赔', className: 'bg-purple-900 text-purple-200' },
     };
-    return statusMap[status] || status;
+    const fallback = { label: status, className: 'bg-slate-700 text-slate-200' };
+    return map[status] ?? fallback;
   };
 
-  /**
-   * 检查是否可以创建理赔
-   * @param status 订单状态
-   * @returns 是否可以创建理赔
-   */
-  const canCreateClaim = (status: string) => {
-    return status === 'liquidated' || status === 'active';
-  };
-
-  // 过滤和搜索订单
-  const filteredOrders = orders.filter(order => {
-    const matchesStatus = filterStatus === 'all' || order.status === filterStatus;
-    const matchesSearch = searchTerm === '' || 
-      order.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      order.orderRef.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      order.pair.toLowerCase().includes(searchTerm.toLowerCase());
-    return matchesStatus && matchesSearch;
-  });
+  const items = ordersResponse?.items ?? [];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-8">
-      <h1 className="text-4xl font-bold text-white mb-6">订单管理</h1>
-      
-      {/* 搜索和筛选区域 */}
-      <div className="bg-slate-800 rounded-lg p-6 mb-8">
-        <div className="flex flex-col md:flex-row gap-4 mb-4">
-          <div className="flex-1">
-            <input 
-              type="text" 
+    <div className="max-w-7xl mx-auto px-4 py-8 space-y-6">
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div>
+          <h1 className="text-4xl font-bold text-white">订单管理</h1>
+          <p className="text-slate-400 text-sm mt-2">
+            查看并筛选您所有的订单，支持状态、时间和关键字查询
+          </p>
+        </div>
+        <div className="text-sm text-slate-400">
+          数据更新至：{' '}
+          {ordersResponse ? new Date().toLocaleTimeString('zh-CN', { hour12: false }) : '--'}
+        </div>
+      </div>
+
+      <section className="bg-slate-800/70 border border-slate-700 rounded-2xl p-6 space-y-4">
+        <div className="grid gap-4 md:grid-cols-[2fr_1fr_1fr_auto]">
+          <div>
+            <label className="text-xs text-slate-400 block mb-2">关键词</label>
+            <input
+              type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="搜索订单号、交易对或订单引用..."
-              className="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-md text-white"
+              placeholder="订单号 / 引用 / 交易对"
+              className="w-full rounded-lg bg-slate-900/60 border border-slate-700 px-3 py-2 text-white focus:border-indigo-500 focus:outline-none"
             />
           </div>
           <div>
-            <select 
-              value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value)}
-              className="px-3 py-2 bg-slate-700 border border-slate-600 rounded-md text-white"
+            <label className="text-xs text-slate-400 block mb-2">开始日期</label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="w-full rounded-lg bg-slate-900/60 border border-slate-700 px-3 py-2 text-white focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="text-xs text-slate-400 block mb-2">结束日期</label>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="w-full rounded-lg bg-slate-900/60 border border-slate-700 px-3 py-2 text-white focus:border-indigo-500 focus:outline-none"
+            />
+          </div>
+          <div className="flex gap-2 md:flex-col md:items-stretch">
+            <button
+              onClick={handleApplyFilters}
+              disabled={loading || !account}
+              className="flex-1 rounded-lg bg-indigo-600 px-4 py-2 text-white font-semibold hover:bg-indigo-500 disabled:bg-slate-600"
             >
-              <option value="all">全部状态</option>
-              <option value="active">生效中</option>
-              <option value="created">已创建</option>
-              <option value="pending">待处理</option>
-              <option value="expired">已过期</option>
-              <option value="liquidated">已爆仓</option>
-              <option value="claimed">已理赔</option>
-              <option value="paid">已赔付</option>
-            </select>
+              {loading ? '筛选中...' : '应用筛选'}
+            </button>
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="flex-1 rounded-lg border border-slate-600 px-4 py-2 text-slate-200 hover:border-slate-500"
+            >
+              清除
+            </button>
           </div>
-          <button 
-            onClick={handleSearch}
-            disabled={isLoading}
-            className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-800 text-white font-bold py-2 px-6 rounded transition-colors"
-          >
-            {isLoading ? '搜索中...' : '刷新'}
-          </button>
         </div>
-        
-        {/* 钱包连接状态提示 */}
-        {!isConnected ? (
-          <div className="p-4 bg-yellow-900 text-yellow-200 rounded-lg">
-            请先连接钱包以查看订单历史
+
+        <div>
+          <label className="text-xs text-slate-400 block mb-2">订单状态</label>
+          <div className="flex flex-wrap gap-2">
+            {STATUS_OPTIONS.map(({ value, label }) => {
+              const active = selectedStatuses.includes(value);
+              return (
+                <button
+                  type="button"
+                  key={value}
+                  onClick={() => handleStatusToggle(value)}
+                  className={`rounded-full px-3 py-1 text-sm ${
+                    active
+                      ? 'bg-indigo-500 text-white'
+                      : 'bg-slate-900/50 border border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
-        ) : (
-          <div className="text-slate-300">
-            钱包地址: <span className="font-mono text-blue-400">{account}</span>
+        </div>
+
+        {!isConnected && (
+          <div className="rounded-xl border border-amber-800 bg-amber-950/40 px-4 py-3 text-sm text-amber-200">
+            请先连接钱包以加载订单。
           </div>
         )}
-        
-        {/* 错误信息显示 */}
         {error && (
-          <div className="mt-4 p-4 bg-red-900 text-red-200 rounded-lg">
+          <div className="rounded-xl border border-rose-800 bg-rose-950/40 px-4 py-3 text-sm text-rose-200">
             {error}
           </div>
         )}
-      </div>
-      
-      {/* 订单统计 */}
-      {orders.length > 0 && (
-        <div className="bg-slate-800 rounded-lg p-4 mb-6">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
-            <div className="bg-slate-700 rounded-lg p-3">
-              <div className="text-2xl font-bold text-white">{orders.length}</div>
-              <div className="text-slate-300 text-sm">总订单数</div>
+      </section>
+
+      <section className="bg-slate-900/60 border border-slate-800 rounded-2xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-slate-800">
+            <thead className="bg-slate-900/80 text-xs uppercase tracking-wider text-slate-400">
+              <tr>
+                <th className="px-4 py-3 text-left">订单</th>
+                <th className="px-4 py-3 text-left">产品 / 交易对</th>
+                <th className="px-4 py-3 text-left">保费 / 赔付</th>
+                <th className="px-4 py-3 text-left">状态</th>
+                <th className="px-4 py-3 text-left">最新支付</th>
+                <th className="px-4 py-3 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800 text-sm">
+              {loading && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                    正在加载订单...
+                  </td>
+                </tr>
+              )}
+              {!loading && items.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                    暂无订单记录
+                  </td>
+                </tr>
+              )}
+              {items.map((order) => {
+                const statusBadge = getStatusBadge(order.status);
+                return (
+                  <tr key={order.id} className="hover:bg-slate-800/40">
+                    <td className="px-4 py-3 align-top">
+                      <div className="font-mono text-xs text-slate-300">{order.id}</div>
+                      <div className="text-xs text-slate-500">{order.orderRef}</div>
+                      <div className="text-xs text-slate-500">{formatDateTime(order.createdAt)}</div>
+                    </td>
+                    <td className="px-4 py-3 align-top">
+                      <div className="text-white font-medium">{order.skuId}</div>
+                      <div className="text-xs text-slate-400">{order.pair}</div>
+                    </td>
+                    <td className="px-4 py-3 align-top">
+                      <div className="text-white">{formatCurrency(order.premium)} USDC</div>
+                      <div className="text-emerald-400">{formatCurrency(order.payout)} USDC</div>
+                    </td>
+                    <td className="px-4 py-3 align-top">
+                      <span
+                        className={`inline-flex rounded-full px-2 py-1 text-xs font-semibold ${statusBadge.className}`}
+                      >
+                        {statusBadge.label}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 align-top">
+                      {order.latestPayment ? (
+                        <div>
+                          <div className="text-white font-mono text-xs break-all">
+                            {order.latestPayment.txHash.slice(0, 10)}...
+                          </div>
+                          <div className="text-xs text-slate-400">
+                            {order.latestPayment.amountUSDC.toFixed(4)} USDC
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-500">暂无</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 align-top text-right space-x-2">
+                      <button
+                        onClick={() => setSelectedOrder(order)}
+                        className="rounded-lg border border-slate-600 px-3 py-1 text-xs text-slate-200 hover:border-indigo-500"
+                      >
+                        查看
+                      </button>
+                      <button
+                        onClick={() => navigate(`/order/${order.id}`)}
+                        className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-500"
+                      >
+                        详情页
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {items.length > 0 && (
+          <div className="flex flex-col gap-3 border-t border-slate-800 px-4 py-3 text-sm text-slate-300 md:flex-row md:items-center md:justify-between">
+            <div>
+              第 {ordersResponse?.meta.page ?? 1} / {totalPages} 页，共 {ordersResponse?.meta.total ?? 0} 条
             </div>
-            <div className="bg-slate-700 rounded-lg p-3">
-              <div className="text-2xl font-bold text-green-400">
-                {orders.filter(o => o.status === 'active').length}
-              </div>
-              <div className="text-slate-300 text-sm">生效中</div>
+            <div className="flex gap-2">
+              <button
+                onClick={() => {
+                  const nextPage = Math.max(1, page - 1);
+                  setPage(nextPage);
+                  loadOrders(nextPage);
+                }}
+                disabled={loading || page === 1}
+                className="rounded-lg border border-slate-600 px-3 py-1 text-slate-200 disabled:opacity-50"
+              >
+                上一页
+              </button>
+              <button
+                onClick={() => {
+                  const nextPage = Math.min(totalPages, page + 1);
+                  setPage(nextPage);
+                  loadOrders(nextPage);
+                }}
+                disabled={loading || !ordersResponse?.meta.hasNext}
+                className="rounded-lg border border-slate-600 px-3 py-1 text-slate-200 disabled:opacity-50"
+              >
+                下一页
+              </button>
             </div>
-            <div className="bg-slate-700 rounded-lg p-3">
-              <div className="text-2xl font-bold text-red-400">
-                {orders.filter(o => o.status === 'liquidated').length}
-              </div>
-              <div className="text-slate-300 text-sm">已爆仓</div>
+          </div>
+        )}
+      </section>
+
+      {selectedOrder && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 px-4 py-8">
+          <div className="w-full max-w-2xl rounded-2xl bg-slate-900 border border-slate-700 p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-2xl font-semibold text-white">订单详情</h2>
+              <button
+                onClick={() => setSelectedOrder(null)}
+                className="text-slate-400 hover:text-white text-sm"
+              >
+                关闭
+              </button>
             </div>
-            <div className="bg-slate-700 rounded-lg p-3">
-              <div className="text-2xl font-bold text-purple-400">
-                {orders.filter(o => o.status === 'paid').length}
+
+            <div className="grid gap-4 md:grid-cols-2 text-sm">
+              <div>
+                <p className="text-slate-400">订单号</p>
+                <p className="font-mono text-slate-200 break-all">{selectedOrder.id}</p>
               </div>
-              <div className="text-slate-300 text-sm">已赔付</div>
+              <div>
+                <p className="text-slate-400">订单引用</p>
+                <p className="font-mono text-slate-200 break-all">{selectedOrder.orderRef}</p>
+              </div>
+              <div>
+                <p className="text-slate-400">保费 / 赔付</p>
+                <p className="text-white">
+                  {formatCurrency(selectedOrder.premium)} / {formatCurrency(selectedOrder.payout)} USDC
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-400">创建时间</p>
+                <p className="text-white">{formatDateTime(selectedOrder.createdAt)}</p>
+              </div>
+              <div>
+                <p className="text-slate-400">产品 / 交易对</p>
+                <p className="text-white">{selectedOrder.skuId}</p>
+                <p className="text-slate-400">{selectedOrder.pair}</p>
+              </div>
+              <div>
+                <p className="text-slate-400">状态</p>
+                <span
+                  className={`inline-flex rounded-full px-2 py-1 text-xs font-semibold ${getStatusBadge(
+                    selectedOrder.status
+                  ).className}`}
+                >
+                  {getStatusBadge(selectedOrder.status).label}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 p-4">
+              <h3 className="text-white font-semibold mb-2">最新支付</h3>
+              {selectedOrder.latestPayment ? (
+                <div className="text-sm space-y-1">
+                  <div className="text-slate-300">
+                    金额：{selectedOrder.latestPayment.amountUSDC.toFixed(4)} USDC
+                  </div>
+                  <div className="text-slate-300">
+                    TxHash：{' '}
+                    <span className="font-mono break-all">{selectedOrder.latestPayment.txHash}</span>
+                  </div>
+                  <div className="text-slate-400 text-xs">
+                    状态：{selectedOrder.latestPayment.status} · 确认区块：{' '}
+                    {selectedOrder.latestPayment.blockNumber ?? '--'}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-slate-400 text-sm">暂无支付记录</p>
+              )}
             </div>
           </div>
         </div>
       )}
-      
-      {/* 订单列表 */}
-      {filteredOrders.length > 0 ? (
-        <div className="bg-slate-800 rounded-lg p-6">
-          <div className="flex justify-between items-center mb-4">
-            <h2 className="text-2xl font-semibold text-white">订单列表</h2>
-            <span className="text-slate-300">
-              共 {filteredOrders.length} 个订单
-            </span>
-          </div>
-          
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-700">
-              <thead>
-                <tr>
-                  <th className="px-4 py-3 text-left text-sm font-medium text-slate-300 uppercase tracking-wider">订单信息</th>
-                  <th className="px-4 py-3 text-left text-sm font-medium text-slate-300 uppercase tracking-wider">交易信息</th>
-                  <th className="px-4 py-3 text-left text-sm font-medium text-slate-300 uppercase tracking-wider">费用信息</th>
-                  <th className="px-4 py-3 text-left text-sm font-medium text-slate-300 uppercase tracking-wider">状态</th>
-                  <th className="px-4 py-3 text-left text-sm font-medium text-slate-300 uppercase tracking-wider">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-700">
-                {filteredOrders.map((order) => (
-                  <tr key={order.id} className="hover:bg-slate-750 transition-colors">
-                    <td className="px-4 py-4">
-                      <div>
-                        <div className="text-sm font-medium text-white font-mono">
-                          {order.id.substring(0, 8)}...
-                        </div>
-                        <div className="text-xs text-slate-400 mt-1">
-                          {formatDate(order.createdAt)}
-                        </div>
-                        <div className="text-xs text-slate-400">
-                          引用: {order.orderRef}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-4">
-                      <div>
-                        <div className="text-sm text-slate-300">{order.exchange.toUpperCase()}</div>
-                        <div className="text-sm font-medium text-white">{order.pair}</div>
-                        <div className="text-xs text-slate-400">{order.skuId}</div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-4">
-                      <div>
-                        <div className="text-sm text-slate-300">保费: <span className="text-white">${formatCurrency(order.premium)}</span></div>
-                        <div className="text-sm text-slate-300">赔付: <span className="text-green-400">${formatCurrency(order.payout)}</span></div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-4">
-                      <span className={`px-3 py-1 rounded-full text-xs font-medium ${getStatusColor(order.status)}`}>
-                        {getStatusText(order.status)}
-                      </span>
-                    </td>
-                    <td className="px-4 py-4">
-                      <div className="flex space-x-2">
-                        <button
-                          onClick={() => handleViewOrder(order.id)}
-                          className="text-blue-400 hover:text-blue-300 text-sm font-medium"
-                        >
-                          查看详情
-                        </button>
-                        {canCreateClaim(order.status) && (
-                          <button
-                            onClick={() => handleCreateClaim(order.id)}
-                            className="text-red-400 hover:text-red-300 text-sm font-medium"
-                          >
-                            申请理赔
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : !isLoading && isConnected ? (
-        <div className="bg-slate-800 rounded-lg p-8 text-center">
-          <div className="text-6xl mb-4">📋</div>
-          <h3 className="text-xl font-semibold text-white mb-2">暂无订单</h3>
-          <p className="text-slate-300 mb-4">
-            您还没有创建任何保险订单，或者当前筛选条件下没有匹配的订单。
-          </p>
-          <button
-            onClick={() => navigate('/create-order')}
-            className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-6 rounded transition-colors"
-          >
-            创建新订单
-          </button>
-        </div>
-      ) : null}
     </div>
   );
 }
+
+export default OrderHistoryPage;

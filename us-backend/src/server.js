@@ -194,6 +194,13 @@ const queries = {
   getEvidenceOnchainByEvidenceId: db.prepare('SELECT * FROM evidence_onchain WHERE evidenceId = ?'),
   getEvidenceOnchainByTxHash: db.prepare('SELECT * FROM evidence_onchain WHERE txHash = ?'),
   updateEvidenceOnchainStatus: db.prepare('UPDATE evidence_onchain SET status = ?, confirmedAt = ? WHERE id = ?'),
+  getLatestPaymentForOrder: db.prepare(`
+    SELECT id, txHash, chainId, tokenAddress, fromAddress, toAddress, amountBaseUnits, blockNumber, status, createdAt, confirmedAt
+    FROM payments
+    WHERE orderId = ?
+    ORDER BY datetime(createdAt) DESC
+    LIMIT 1
+  `),
 };
 
 function getIdempotencyRecord(key, route) {
@@ -327,6 +334,13 @@ function updateEvidenceOnchainStatus(recordId, status, confirmedAt) {
   queries.updateEvidenceOnchainStatus.run(status, confirmedAt, recordId);
 }
 
+function getLatestPaymentForOrder(orderId) {
+  if (!orderId) {
+    return null;
+  }
+  return queries.getLatestPaymentForOrder.get(orderId) ?? null;
+}
+
 // --- Utility functions (unchanged) ---
 
 function canonicalise(value) {
@@ -436,6 +450,42 @@ function canUseTestOverride(wallet) {
     return true;
   }
   return ORDER_TEST_OVERRIDE_WALLETS.has(wallet);
+}
+
+function clampNumber(value, min, max) {
+  if (!Number.isFinite(value)) {
+    return null;
+  }
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
+function parseStatusFilters(input, allowedSet) {
+  if (!input) return [];
+  const list = Array.isArray(input) ? input : String(input).split(',');
+  const normalized = [];
+  for (const raw of list) {
+    const token = raw?.toString().trim().toLowerCase();
+    if (token && allowedSet.has(token)) {
+      normalized.push(token);
+    }
+    if (normalized.length >= 8) {
+      break;
+    }
+  }
+  return normalized;
+}
+
+function parseDateISO(value) {
+  if (!value || typeof value !== 'string') {
+    return null;
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  return date.toISOString();
 }
 
 function normalizeAddress(address) {
@@ -996,20 +1046,103 @@ app.post('/orders/confirm', async (req, res, next) => {
   }
 });
 
-// Get order history for a specific wallet
+// Get order history for a specific wallet with pagination and filters
 app.get('/orders/history', (req, res, next) => {
-  const { wallet } = req.query;
-  
+  const { wallet, status, search, from, to, page = '1', pageSize = '20' } = req.query;
+
   if (!wallet || typeof wallet !== 'string') {
     const error = new Error('Missing wallet address');
     error.statusCode = 400;
     return next(error);
   }
-  
+
+  const normalizedWallet = normalizeAddress(wallet);
+  if (!normalizedWallet) {
+    const error = new Error('Invalid wallet address');
+    error.statusCode = 400;
+    return next(error);
+  }
+
+  const allowedStatuses = new Set(['created', 'pending', 'pending_payment', 'paid', 'active', 'expired', 'liquidated', 'claimed']);
+  const parsedStatuses = parseStatusFilters(status, allowedStatuses);
+  const parsedSearch = typeof search === 'string' ? search.trim().toLowerCase() : '';
+  const parsedFrom = parseDateISO(from);
+  const parsedTo = parseDateISO(to);
+  const pageNumber = clampNumber(parseInt(String(page), 10), 1, 1000) || 1;
+  const pageSizeNumber = clampNumber(parseInt(String(pageSize), 10), 1, 100) || 20;
+  const offset = (pageNumber - 1) * pageSizeNumber;
+
+  const clauses = ['wallet = ?'];
+  const params = [normalizedWallet];
+
+  if (parsedStatuses.length) {
+    clauses.push(`status IN (${parsedStatuses.map(() => '?').join(',')})`);
+    params.push(...parsedStatuses);
+  }
+
+  if (parsedSearch) {
+    clauses.push('(LOWER(orderRef) LIKE ? OR LOWER(id) LIKE ?)');
+    const likeValue = `%${parsedSearch}%`;
+    params.push(likeValue, likeValue);
+  }
+
+  if (parsedFrom) {
+    clauses.push('createdAt >= ?');
+    params.push(parsedFrom);
+  }
+
+  if (parsedTo) {
+    clauses.push('createdAt <= ?');
+    params.push(parsedTo);
+  }
+
+  const whereClause = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+
   try {
-    const orders = db.prepare('SELECT * FROM orders WHERE wallet = ? ORDER BY createdAt DESC').all(wallet);
-    
-    res.status(200).json(orders);
+    const totalRow = db.prepare(`SELECT COUNT(*) as count FROM orders ${whereClause}`).get(...params);
+    const total = Number(totalRow?.count ?? 0);
+
+    const rows = db
+      .prepare(
+        `SELECT * FROM orders ${whereClause} ORDER BY datetime(createdAt) DESC LIMIT ? OFFSET ?`
+      )
+      .all(...params, pageSizeNumber, offset);
+
+    const enriched = rows.map((order) => {
+      const payment = getLatestPaymentForOrder(order.id);
+      return {
+        ...order,
+        premium: Number(order.premium ?? 0),
+        payout: Number(order.payout ?? 0),
+        latestPayment: payment
+          ? {
+              txHash: payment.txHash,
+              status: payment.status,
+              chainId: Number(payment.chainId),
+              tokenAddress: payment.tokenAddress,
+              amountUSDC: formatUsdcAmount(BigInt(payment.amountBaseUnits)),
+              blockNumber: payment.blockNumber ?? null,
+              confirmedAt: payment.confirmedAt ?? null,
+              createdAt: payment.createdAt ?? null,
+            }
+          : null,
+      };
+    });
+
+    res.status(200).json({
+      meta: {
+        wallet: normalizedWallet,
+        page: pageNumber,
+        pageSize: pageSizeNumber,
+        total,
+        hasNext: offset + enriched.length < total,
+        status: parsedStatuses,
+        search: parsedSearch || undefined,
+        from: parsedFrom ?? undefined,
+        to: parsedTo ?? undefined,
+      },
+      items: enriched,
+    });
   } catch (error) {
     error.statusCode = 500;
     return next(error);

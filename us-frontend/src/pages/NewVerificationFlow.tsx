@@ -42,8 +42,8 @@ export function NewVerificationFlowPage() {
     if (!account) return;
     
     try {
-      const result = await fetchOrderHistory(account);
-      setOrders(result);
+      const result = await fetchOrderHistory({ wallet: account, pageSize: 50 });
+      setOrders(result.items);
     } catch (err) {
       console.error('Failed to fetch orders:', err);
     }

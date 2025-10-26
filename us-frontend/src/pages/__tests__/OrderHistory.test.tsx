@@ -1,69 +1,49 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { OrderHistoryPage } from '../OrderHistory';
-import { WalletProvider } from '../../contexts/WalletContext';
 
-// Mock the order service
 jest.mock('../../services/order', () => ({
-  fetchOrderHistory: jest.fn(),
+  fetchOrderHistory: jest.fn().mockResolvedValue({
+    meta: { wallet: '0x0', page: 1, pageSize: 10, total: 0, hasNext: false },
+    items: [],
+  }),
 }));
 
-// Mock wallet context to simulate connected wallet
-const mockWalletContext = {
-  account: '0x1234567890abcdef',
-  isConnected: true,
-  connect: jest.fn(),
-  disconnect: jest.fn(),
-};
+jest.mock('react-router-dom', () => ({
+  useNavigate: () => jest.fn(),
+}));
+
+const mockUseWallet = jest.fn();
 
 jest.mock('../../contexts/WalletContext', () => ({
   ...jest.requireActual('../../contexts/WalletContext'),
-  useWallet: () => mockWalletContext,
+  useWallet: () => mockUseWallet(),
 }));
 
 describe('OrderHistoryPage', () => {
-  test('renders correctly with wallet connected', () => {
-    render(
-      <WalletProvider>
-        <OrderHistoryPage />
-      </WalletProvider>
-    );
-    
-    expect(screen.getByText('Order History')).toBeInTheDocument();
-    expect(screen.getByText('Search Orders')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Wallet address')).toBeInTheDocument();
+  beforeEach(() => {
+    mockUseWallet.mockReturnValue({
+      account: '0x123',
+      isConnected: true,
+      connectWallet: jest.fn(),
+      disconnectWallet: jest.fn(),
+    });
   });
 
-  test('shows wallet connection message when not connected', () => {
-    // Mock disconnected wallet
-    jest.spyOn(require('../../contexts/WalletContext'), 'useWallet').mockReturnValue({
+  it('renders heading and filters when wallet connected', async () => {
+    render(<OrderHistoryPage />);
+    expect(await screen.findByText('订单管理')).toBeInTheDocument();
+    expect(await screen.findByText('订单状态')).toBeInTheDocument();
+  });
+
+  it('shows wallet reminder when not connected', async () => {
+    mockUseWallet.mockReturnValue({
       account: null,
       isConnected: false,
-      connect: jest.fn(),
-      disconnect: jest.fn(),
+      connectWallet: jest.fn(),
+      disconnectWallet: jest.fn(),
     });
-
-    render(
-      <WalletProvider>
-        <OrderHistoryPage />
-      </WalletProvider>
-    );
-    
-    expect(screen.getByText('Please connect your wallet to view order history')).toBeInTheDocument();
-    expect(screen.queryByText('Refresh')).not.toBeInTheDocument();
-  });
-
-  test('renders no orders message when wallet connected but no data', () => {
-    require('../../services/order').fetchOrderHistory.mockResolvedValueOnce([]);
-    
-    render(
-      <WalletProvider>
-        <OrderHistoryPage />
-      </WalletProvider>
-    );
-    
-    // The component should show the search form but no orders initially
-    expect(screen.getByText('Search Orders')).toBeInTheDocument();
-    expect(screen.getByText('Order History')).toBeInTheDocument();
+    render(<OrderHistoryPage />);
+    expect(await screen.findByText('请先连接钱包以加载订单。')).toBeInTheDocument();
   });
 });

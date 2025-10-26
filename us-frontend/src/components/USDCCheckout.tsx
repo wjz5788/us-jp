@@ -122,9 +122,11 @@ export function USDCCheckout() {
     try {
       setHistoryLoading(true);
       setHistoryError('');
-      const history = await fetchOrderHistory(effectiveWallet);
-      const sorted = [...history].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      setOrderHistory(sorted);
+      const historyResponse = await fetchOrderHistory({
+        wallet: effectiveWallet,
+        pageSize: 50,
+      });
+      setOrderHistory(historyResponse.items);
     } catch (err: any) {
       setHistoryError(err?.message ?? '无法同步订单');
       setOrderHistory([]);

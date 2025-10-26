@@ -34,8 +34,8 @@ export function LiquidationClaimPage() {
     setError('');
     
     try {
-      const orders = await fetchOrderHistory(account);
-      const foundOrder = orders.find(o => o.id === orderId);
+      const ordersResponse = await fetchOrderHistory({ wallet: account, pageSize: 100 });
+      const foundOrder = ordersResponse.items.find(o => o.id === orderId);
       
       if (foundOrder) {
         setOrder(foundOrder);

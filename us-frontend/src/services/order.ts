@@ -33,6 +33,45 @@ export interface OrderHistoryItem {
   payout: number;
   status: string;
   createdAt: string;
+  latestPayment?: PaymentSummary | null;
+}
+
+export interface PaymentSummary {
+  txHash: string;
+  status: string;
+  chainId: number;
+  tokenAddress: string;
+  amountUSDC: number;
+  blockNumber: number | null;
+  confirmedAt: string | null;
+  createdAt: string | null;
+}
+
+export interface OrderHistoryMeta {
+  wallet: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  hasNext: boolean;
+  status?: string[];
+  search?: string;
+  from?: string;
+  to?: string;
+}
+
+export interface OrderHistoryResponse {
+  meta: OrderHistoryMeta;
+  items: OrderHistoryItem[];
+}
+
+export interface OrderHistoryQuery {
+  wallet: string;
+  status?: string[];
+  search?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
 }
 
 export async function createOrder(payload: OrderPayload): Promise<OrderResponse> {
@@ -93,16 +132,52 @@ export async function createOrder(payload: OrderPayload): Promise<OrderResponse>
   }
 }
 
-export async function fetchOrderHistory(walletAddress: string): Promise<OrderHistoryItem[]> {
+export async function fetchOrderHistory(params: string | OrderHistoryQuery): Promise<OrderHistoryResponse> {
+  const query: OrderHistoryQuery =
+    typeof params === 'string'
+      ? { wallet: params }
+      : params;
+
+  if (!query.wallet) {
+    throw new Error('Wallet address is required');
+  }
+
+  const searchParams = new URLSearchParams();
+  searchParams.set('wallet', query.wallet);
+
+  if (query.status && query.status.length > 0) {
+    searchParams.set('status', query.status.join(','));
+  }
+
+  if (query.search && query.search.trim()) {
+    searchParams.set('search', query.search.trim());
+  }
+
+  if (query.from) {
+    searchParams.set('from', query.from);
+  }
+
+  if (query.to) {
+    searchParams.set('to', query.to);
+  }
+
+  if (query.page) {
+    searchParams.set('page', query.page.toString());
+  }
+
+  if (query.pageSize) {
+    searchParams.set('pageSize', query.pageSize.toString());
+  }
+
   try {
-    const response = await fetch(`${API_BASE_URL}/orders/history?wallet=${walletAddress}`);
-    
+    const response = await fetch(`${API_BASE_URL}/orders/history?${searchParams.toString()}`);
+
     if (!response.ok) {
       throw new Error('Failed to fetch order history');
     }
-    
+
     const data = await response.json();
-    return data as OrderHistoryItem[];
+    return data as OrderHistoryResponse;
   } catch (error) {
     console.error('Error fetching order history:', error);
     throw new Error('Failed to load order history');
