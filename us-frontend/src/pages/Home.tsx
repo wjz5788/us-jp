@@ -85,12 +85,7 @@ export function HomePage() {
           >
             View Products
           </a>
-          <a 
-            href="/verify" 
-            className="inline-flex items-center justify-center rounded-full border-2 border-white/20 px-8 py-4 text-lg font-semibold text-white shadow-lg transition-all hover:bg-white/10 hover:border-white/30"
-          >
-            Get Started
-          </a>
+          {/* Verify/Get Started removed per request */}
         </div>
       </div>
 
@@ -129,12 +124,14 @@ export function HomePage() {
                       <span className="text-emerald-400">${(sku.payout / 100).toFixed(2)}</span>
                     </div>
                   </div>
-                  <a
-                    href={`/product/${sku.id}`}
-                    className="block w-full text-center bg-indigo-600 hover:bg-indigo-500 text-white py-2 px-4 rounded-lg transition-colors"
-                  >
-                    View Details
-                  </a>
+                  {sku.id !== 'demo' && (
+                    <a
+                      href={`/product/${sku.id}`}
+                      className="block w-full text-center bg-indigo-600 hover:bg-indigo-500 text-white py-2 px-4 rounded-lg transition-colors"
+                    >
+                      View Details
+                    </a>
+                  )}
                 </div>
               ))
             ) : (

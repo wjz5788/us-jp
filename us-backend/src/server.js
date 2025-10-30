@@ -45,6 +45,8 @@ const DIRECT_PAY_CENTS_FACTOR = DIRECT_PAY_DECIMALS >= 2
 const DIRECT_PAY_USDC_ADDRESS_ENV =
   process.env.DIRECT_PAY_USDC_ADDRESS ?? '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const DIRECT_PAY_RECIPIENT_ENV = process.env.DIRECT_PAY_RECIPIENT ?? DEFAULT_PAYOUT_ADDRESS;
+const AUTO_ONCHAIN_ENABLED = (process.env.AUTO_ONCHAIN ?? 'false').toLowerCase() === 'true';
+const SIMULATED_ONCHAIN_ENABLED = (process.env.SIMULATED_ONCHAIN ?? 'true').toLowerCase() !== 'false';
 
 let DIRECT_PAY_USDC_ADDRESS = DIRECT_PAY_USDC_ADDRESS_ENV;
 let DIRECT_PAY_RECIPIENT_ADDRESS = DIRECT_PAY_RECIPIENT_ENV;
@@ -163,7 +165,7 @@ const queries = {
   orderExists: db.prepare('SELECT id FROM orders WHERE id = ? LIMIT 1'),
   getClaimById: db.prepare('SELECT * FROM claims WHERE id = ?'),
   getOrderById: db.prepare('SELECT * FROM orders WHERE id = ?'),
-  getOrderByRef: db.prepare('SELECT * FROM orders WHERE orderRef = ? LIMIT 1'),
+  getOrderByRef: db.prepare('SELECT * FROM orders WHERE orderRef = ? ORDER BY datetime(createdAt) DESC LIMIT 1'),
   updateClaimStatus: db.prepare('UPDATE claims SET status = ?, reason = ? WHERE id = ?'),
   insertPaymentRecord: db.prepare(`
     INSERT INTO payments(id, orderId, txHash, chainId, tokenAddress, fromAddress, toAddress, amountBaseUnits, blockNumber, status, createdAt, confirmedAt, rawReceipt)
@@ -187,6 +189,8 @@ const queries = {
   `),
   getEvidenceById: db.prepare('SELECT * FROM evidence WHERE id = ?'),
   getEvidenceByOrderId: db.prepare('SELECT * FROM evidence WHERE orderId = ?'),
+  getLatestEvidenceForOrder: db.prepare('SELECT * FROM evidence WHERE orderId = ? ORDER BY datetime(importedAt) DESC LIMIT 1'),
+  getEvidenceByPathAndOrder: db.prepare('SELECT * FROM evidence WHERE orderId = ? AND evidencePath = ? LIMIT 1'),
   updateEvidenceStatus: db.prepare('UPDATE evidence SET status = ? WHERE id = ?'),
   insertEvidenceOnchainRecord: db.prepare(`
     INSERT INTO evidence_onchain(id, evidenceId, txHash, chainId, contractAddress, merkleRoot, evidenceHash, status, createdAt, confirmedAt)
@@ -270,6 +274,72 @@ function markOrderPaid(orderId, wallet, status = 'paid') {
   queries.markOrderPaid.run(status, wallet, orderId);
 }
 
+function safeParseJson(jsonString, fallback) {
+  if (!jsonString) {
+    return fallback;
+  }
+  try {
+    return JSON.parse(jsonString);
+  } catch (error) {
+    return fallback;
+  }
+}
+
+function deriveMerkleRoot(evidenceFiles) {
+  const meta = safeParseJson(evidenceFiles.metaJson, {});
+  const summary = safeParseJson(evidenceFiles.summaryJson, {});
+  const merkle = safeParseJson(evidenceFiles.merkleJson, {});
+  const candidates = [meta?.merkleRoot, merkle?.merkleRoot, summary?.merkleRoot]
+    .map((value) => (typeof value === 'string' ? value.trim() : ''))
+    .filter((value) => value.length > 0);
+  return candidates[0] ?? null;
+}
+
+function getSkuValidationRule(skuId) {
+  return skuValidationRules.get(skuId) ?? { minPayoutCents: 1, maxPayoutCents: null };
+}
+
+function normalizeExchangeName(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+function normalizePairSymbol(value) {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  return value.replace(/[^a-z0-9]/gi, '').toLowerCase();
+}
+
+function extractSummaryForValidation(summary) {
+  if (!summary || typeof summary !== 'object') {
+    return {};
+  }
+
+  const payoutAmountRaw = summary.payoutAmount ?? summary.claimAmount;
+  const payoutAmount = Number(payoutAmountRaw);
+  const notionalRaw = summary.notional ?? summary.fillSummary?.approx_notional_sum;
+  const leverageRaw = summary.leverage ?? summary.fillSummary?.lever;
+  const liquidationTsRaw = summary.liquidationTs ?? summary.fillSummary?.last_fill_ts;
+
+  const beginMs = Number(summary.window?.beginMs);
+  const endMs = Number(summary.window?.endMs);
+
+  return {
+    payoutAmount: Number.isFinite(payoutAmount) ? payoutAmount : null,
+    payoutCurrency: typeof summary.payoutCurrency === 'string' ? summary.payoutCurrency.toUpperCase() : 'USDC',
+    isLiquidated: Boolean(summary.isLiquidated),
+    exchange: summary.exchange ?? summary.exchangeId ?? summary.exchangeName ?? null,
+    symbol: summary.symbol ?? summary.instId ?? summary.pair ?? null,
+    leverage: Number.isFinite(Number(leverageRaw)) ? Number(leverageRaw) : null,
+    notional: Number.isFinite(Number(notionalRaw)) ? Number(notionalRaw) : null,
+    liquidationTs: Number.isFinite(Number(liquidationTsRaw)) ? Number(liquidationTsRaw) : null,
+    window:
+      Number.isFinite(beginMs) || Number.isFinite(endMs)
+        ? { beginMs: Number.isFinite(beginMs) ? beginMs : null, endMs: Number.isFinite(endMs) ? endMs : null }
+        : null,
+  };
+}
+
 // --- 证据相关函数 ---
 
 function insertEvidenceRecord(record) {
@@ -302,6 +372,14 @@ function getEvidenceById(evidenceId) {
 
 function getEvidenceByOrderId(orderId) {
   return queries.getEvidenceByOrderId.all(orderId);
+}
+
+function getLatestEvidenceForOrder(orderId) {
+  return queries.getLatestEvidenceForOrder.get(orderId);
+}
+
+function getEvidenceByPathAndOrder(orderId, evidencePath) {
+  return queries.getEvidenceByPathAndOrder.get(orderId, evidencePath);
 }
 
 function updateEvidenceStatus(evidenceId, status) {
@@ -706,6 +784,18 @@ const skus = baseSkus.map((sku) => ({
   ...sku,
   premium: SKU_PREMIUM_OVERRIDE_CENTS ?? sku.premium,
 }));
+
+const skuValidationRules = new Map(
+  skus.map((sku) => [
+    sku.id,
+    {
+      minPayoutCents: Number.isFinite(sku.premium) ? Math.max(1, Number(sku.premium)) : 1,
+      maxPayoutCents: Number.isFinite(sku.payout) && sku.payout > 0 ? Number(sku.payout) : null,
+    },
+  ]),
+);
+
+const VALID_EVIDENCE_STATUSES = new Set(['imported', 'onchain_confirmed', 'onchain_pending']);
 
 const ALLOWED_PAYMENT_METHODS = new Set(['card', 'wallet', 'usdc']);
 const CLAIMABLE_ORDER_STATUSES = new Set(['active', 'liquidated']);
@@ -1152,8 +1242,9 @@ app.get('/orders/history', (req, res, next) => {
 });
 
 // Verify whether an order is eligible for claim
-app.get('/claims/verify', (req, res, next) => {
-  const { wallet, orderId, exchange } = req.query;
+app.all('/claims/verify', (req, res, next) => {
+  const payload = req.method === 'GET' ? req.query : (req.body ?? {});
+  const { wallet, orderId, orderRef, exchange } = payload;
 
   if (!wallet || typeof wallet !== 'string') {
     const error = new Error('Missing wallet address');
@@ -1161,8 +1252,8 @@ app.get('/claims/verify', (req, res, next) => {
     return next(error);
   }
 
-  if (!orderId || typeof orderId !== 'string') {
-    const error = new Error('Missing orderId');
+  if ((!orderId || typeof orderId !== 'string') && (!orderRef || typeof orderRef !== 'string')) {
+    const error = new Error('Missing orderId/orderRef');
     error.statusCode = 400;
     return next(error);
   }
@@ -1175,9 +1266,10 @@ app.get('/claims/verify', (req, res, next) => {
   }
 
   try {
-    let order = queries.getOrderById.get(orderId);
+    const lookupValue = typeof orderId === 'string' ? orderId : orderRef;
+    let order = queries.getOrderById.get(lookupValue);
     if (!order) {
-      order = queries.getOrderByRef.get(orderId);
+      order = queries.getOrderByRef.get(lookupValue);
     }
 
     if (!order) {
@@ -1209,6 +1301,26 @@ app.get('/claims/verify', (req, res, next) => {
     const payment = getLatestPaymentForOrder(order.id);
     const normalizedStatus = (order.status ?? '').toLowerCase();
     const isClaimable = CLAIMABLE_ORDER_STATUSES.has(normalizedStatus);
+    const evidence = getLatestEvidenceForOrder(order.id);
+    const fallbackValidation = {
+      eligible: false,
+      reasons: ['未找到关联的证据数据'],
+      computed: {
+        skuId: order.skuId ?? null,
+        payoutAmount: null,
+        payoutAmountCents: null,
+        payoutCurrency: null,
+        exchange: null,
+        symbol: null,
+        leverage: null,
+        notional: null,
+        liquidationTs: null,
+      },
+    };
+    const validation = evidence
+      ? validateEvidenceForClaim({ claim: null, order, evidence })
+      : fallbackValidation;
+
     const responsePayload = {
       orderId: order.id,
       orderRef: order.orderRef,
@@ -1233,6 +1345,7 @@ app.get('/claims/verify', (req, res, next) => {
             createdAt: payment.createdAt ?? null,
           }
         : null,
+      validation,
     };
 
     res.status(200).json(responsePayload);
@@ -1586,12 +1699,14 @@ if (process.env.OKX_API_KEY && process.env.OKX_SECRET_KEY) {
 
 // 证据导入API
 app.post('/admin/evidence/import', async (req, res, next) => {
-  const { evidencePath, orderId } = req.body;
+  const { evidencePath, dir, orderId } = req.body ?? {};
   res.locals.logContext.orderId = orderId;
 
-  if (!evidencePath || !orderId) {
+  const requestedPath = evidencePath ?? dir;
+
+  if (!requestedPath || !orderId) {
     return res.status(400).json({
-      message: 'evidencePath和orderId是必填参数',
+      message: 'evidencePath/dir 和 orderId 是必填参数',
       statusCode: 400
     });
   }
@@ -1605,8 +1720,10 @@ app.post('/admin/evidence/import', async (req, res, next) => {
     });
   }
 
+  const normalizedEvidencePath = path.resolve(requestedPath);
+
   // 检查证据目录是否存在
-  if (!fs.existsSync(evidencePath)) {
+  if (!fs.existsSync(normalizedEvidencePath)) {
     return res.status(404).json({
       message: '证据目录不存在',
       statusCode: 404
@@ -1614,11 +1731,24 @@ app.post('/admin/evidence/import', async (req, res, next) => {
   }
 
   try {
-    const evidenceId = await importEvidenceData(evidencePath, orderId);
-    
+    const importResult = await importEvidenceData(normalizedEvidencePath, orderId);
+    let onchainRecord = null;
+
+    if (AUTO_ONCHAIN_ENABLED) {
+      try {
+        const evidenceRecord = importResult.record ?? getEvidenceById(importResult.id);
+        onchainRecord = await ensureEvidenceOnchain(evidenceRecord);
+      } catch (autoError) {
+        console.warn('[auto-onchain] 自动上链失败:', autoError.message);
+      }
+    }
+
     res.json({
-      message: '证据导入成功',
-      evidenceId,
+      message: importResult.alreadyImported ? '证据已存在' : '证据导入成功',
+      evidenceId: importResult.id,
+      alreadyImported: importResult.alreadyImported,
+      autoOnchain: AUTO_ONCHAIN_ENABLED,
+      onchainRecord,
       statusCode: 200
     });
   } catch (error) {
@@ -1653,14 +1783,15 @@ app.post('/admin/evidence/:evidenceId/onchain', async (req, res) => {
   // 检查证据是否已经上链
   const existingOnchain = getEvidenceOnchainByEvidenceId(evidenceId);
   if (existingOnchain) {
-    return res.status(409).json({
+    return res.json({
       message: '证据已经上链',
-      statusCode: 409
+      onchainRecord: existingOnchain,
+      statusCode: 200
     });
   }
   
   try {
-    const onchainRecord = await submitEvidenceToChain(evidence);
+    const onchainRecord = await ensureEvidenceOnchain(evidence);
     
     res.json({
       message: '证据上链成功',
@@ -1893,16 +2024,17 @@ app.post('/admin/payout/with-evidence', async (req, res, next) => {
     // 处理理赔（包含证据验证和上链）
     const result = await processClaimWithEvidence(claimId);
     
-    const { claim, evidence, onchainRecord, validatedPayout } = result;
-    
-    // 获取订单信息
-    const order = queries.getOrderById.get(claim.orderId);
+    const { claim, order, evidence, onchainRecord, validatedPayoutCents } = result;
+
     if (!order) {
       throw new Error('Original order not found for claim');
     }
 
-    // 使用验证后的赔付金额（如果可用）
-    const payoutAmount = validatedPayout ? BigInt(Math.round(validatedPayout * 100)) : BigInt(order.payout);
+    const fallbackPayoutCents = Number(order.payout ?? 0);
+    const payoutAmountCents = Number.isFinite(validatedPayoutCents)
+      ? validatedPayoutCents
+      : fallbackPayoutCents;
+    const payoutAmount = BigInt(Math.max(0, Math.round(payoutAmountCents)));
     
     // 转换为USDC基础单位
     const payoutInBaseUnits = payoutAmount * BigInt(10 ** 4); // (payout / 100) * (10 ** 6)
@@ -1947,49 +2079,125 @@ app.post('/admin/payout/with-evidence', async (req, res, next) => {
 
 // --- 证据验证和赔付功能函数 ---
 
-function validateEvidenceForClaim(claim, evidence) {
+function validateEvidenceForClaim({ claim, order, evidence }) {
+  const reasons = [];
+  const computed = {
+    skuId: order?.skuId ?? null,
+    payoutAmount: null,
+    payoutAmountCents: null,
+    payoutCurrency: null,
+    exchange: null,
+    symbol: null,
+    leverage: null,
+    notional: null,
+    liquidationTs: null,
+  };
+
+  if (!order) {
+    reasons.push('订单不存在');
+  }
+
   if (!evidence) {
-    return { valid: false, reason: '未找到关联的证据数据' };
+    reasons.push('未找到关联的证据数据');
   }
-  
-  // 检查证据是否与理赔订单匹配
-  if (evidence.orderId !== claim.orderId) {
-    return { valid: false, reason: '证据与理赔订单不匹配' };
+
+  if (reasons.length > 0) {
+    return { eligible: false, reasons, computed };
   }
-  
-  // 检查证据状态
-  if (evidence.status !== 'imported' && evidence.status !== 'onchain_confirmed') {
-    return { valid: false, reason: '证据状态无效' };
+
+  if (claim && evidence.orderId !== claim.orderId) {
+    reasons.push('证据与理赔订单不匹配');
   }
-  
-  // 验证证据哈希（如果理赔中有evidenceHash）
-  if (claim.evidenceHash) {
+
+  if (!VALID_EVIDENCE_STATUSES.has(evidence.status)) {
+    reasons.push('证据状态无效');
+  }
+
+  if (claim?.evidenceHash) {
     const calculatedHash = crypto.createHash('sha256')
       .update(evidence.summaryJson + evidence.metaJson + evidence.merkleJson)
       .digest('hex');
-    
+
     if (calculatedHash !== claim.evidenceHash) {
-      return { valid: false, reason: '证据哈希不匹配' };
+      reasons.push('证据哈希不匹配');
     }
   }
-  
-  // 验证清算状态（从summary.json中提取）
-  try {
-    const summary = JSON.parse(evidence.summaryJson);
-    if (!summary.isLiquidated) {
-      return { valid: false, reason: '证据显示未发生清算' };
-    }
-    
-    // 验证赔付金额（从summary.json中提取）
-    const expectedPayout = summary.payoutAmount || summary.claimAmount;
-    if (!expectedPayout || expectedPayout <= 0) {
-      return { valid: false, reason: '证据中未找到有效的赔付金额' };
-    }
-    
-    return { valid: true, payoutAmount: expectedPayout };
-  } catch (error) {
-    return { valid: false, reason: '证据数据解析失败: ' + error.message };
+
+  const summary = safeParseJson(evidence.summaryJson, null);
+  if (!summary) {
+    reasons.push('summary.json 解析失败');
+    return { eligible: false, reasons, computed };
   }
+
+  const summaryFields = extractSummaryForValidation(summary);
+
+  if (!summaryFields.isLiquidated) {
+    reasons.push('证据显示未发生清算');
+  }
+
+  if (!Number.isFinite(summaryFields.payoutAmount) || summaryFields.payoutAmount <= 0) {
+    reasons.push('证据中未找到有效的赔付金额');
+  } else {
+    computed.payoutAmount = summaryFields.payoutAmount;
+    computed.payoutAmountCents = Math.round(summaryFields.payoutAmount * 100);
+  }
+
+  computed.payoutCurrency = summaryFields.payoutCurrency ?? 'USDC';
+  computed.exchange = summaryFields.exchange ?? null;
+  computed.symbol = summaryFields.symbol ?? null;
+  computed.leverage = summaryFields.leverage ?? null;
+  computed.notional = summaryFields.notional ?? null;
+  computed.liquidationTs = summaryFields.liquidationTs ?? null;
+
+  if (computed.payoutCurrency && computed.payoutCurrency.toUpperCase() !== 'USDC') {
+    reasons.push('赔付币种不是 USDC');
+  }
+
+  if (computed.notional !== null && computed.notional <= 0) {
+    reasons.push('证据中缺少有效的名义价值');
+  }
+
+  if (summaryFields.window && computed.liquidationTs) {
+    const { beginMs, endMs } = summaryFields.window;
+    if (Number.isFinite(beginMs) && computed.liquidationTs < beginMs) {
+      reasons.push('清算时间早于证据窗口');
+    }
+    if (Number.isFinite(endMs) && computed.liquidationTs > endMs) {
+      reasons.push('清算时间晚于证据窗口');
+    }
+  }
+
+  if (order?.exchange && summaryFields.exchange) {
+    const orderExchange = normalizeExchangeName(order.exchange);
+    const summaryExchange = normalizeExchangeName(summaryFields.exchange);
+    if (orderExchange && summaryExchange && orderExchange !== summaryExchange) {
+      reasons.push('证据中的交易所与订单不一致');
+    }
+  }
+
+  if (order?.pair && summaryFields.symbol) {
+    const orderPair = normalizePairSymbol(order.pair);
+    const summaryPair = normalizePairSymbol(summaryFields.symbol);
+    if (orderPair && summaryPair && orderPair !== summaryPair) {
+      reasons.push('证据中的交易对与订单不一致');
+    }
+  }
+
+  if (computed.payoutAmountCents !== null) {
+    const skuRules = getSkuValidationRule(order?.skuId);
+    if (skuRules.minPayoutCents && computed.payoutAmountCents < skuRules.minPayoutCents) {
+      reasons.push(`赔付金额低于 SKU (${order?.skuId}) 最低值`);
+    }
+    if (skuRules.maxPayoutCents && computed.payoutAmountCents > skuRules.maxPayoutCents) {
+      reasons.push(`赔付金额超过 SKU (${order?.skuId}) 上限`);
+    }
+  }
+
+  return {
+    eligible: reasons.length === 0,
+    reasons,
+    computed,
+  };
 }
 
 async function processClaimWithEvidence(claimId) {
@@ -2002,13 +2210,18 @@ async function processClaimWithEvidence(claimId) {
     throw new Error(`理赔状态为'${claim.status}'，无法处理赔付`);
   }
   
-  // 获取关联的证据
-  const evidence = getEvidenceByOrderId(claim.orderId);
+  const order = queries.getOrderById.get(claim.orderId);
+  if (!order) {
+    throw new Error('订单不存在，无法验证理赔');
+  }
+
+  // 获取关联的最新证据
+  const evidence = getLatestEvidenceForOrder(claim.orderId);
   
   // 验证证据
-  const validation = validateEvidenceForClaim(claim, evidence);
-  if (!validation.valid) {
-    throw new Error('证据验证失败: ' + validation.reason);
+  const validation = validateEvidenceForClaim({ claim, order, evidence });
+  if (!validation.eligible) {
+    throw new Error('证据验证失败: ' + (validation.reasons.join('; ') || '未知原因'));
   }
   
   // 如果证据未上链，先上链
@@ -2028,17 +2241,26 @@ async function processClaimWithEvidence(claimId) {
   
   return {
     claim,
+    order,
     evidence,
     onchainRecord: onchainRecord || getEvidenceOnchainByEvidenceId(evidence.id),
-    validatedPayout: validation.payoutAmount
+    validationResult: validation,
+    validatedPayoutCents: validation.computed.payoutAmountCents ?? null,
   };
 }
 
 // --- 证据导入和上链功能函数 ---
 
 async function importEvidenceData(evidencePath, orderId) {
+  const normalizedPath = path.resolve(evidencePath);
+  const existing = getEvidenceByPathAndOrder(orderId, normalizedPath);
+  if (existing) {
+    console.log(`证据已存在: ${existing.id}, 路径: ${normalizedPath}`);
+    return { id: existing.id, alreadyImported: true, record: existing };
+  }
+
   const evidenceId = crypto.randomUUID();
-  const evidenceType = path.basename(evidencePath).startsWith('binance') ? 'binance' : 'okx';
+  const evidenceType = path.basename(normalizedPath).startsWith('binance') ? 'binance' : 'okx';
   
   // 读取证据文件
   const evidenceFiles = {};
@@ -2047,7 +2269,7 @@ async function importEvidenceData(evidencePath, orderId) {
                      'account_info.json', 'liquidation_orders.json', 'position.json', 'trades.json'];
   
   for (const fileName of fileNames) {
-    const filePath = path.join(evidencePath, fileName);
+    const filePath = path.join(normalizedPath, fileName);
     if (fs.existsSync(filePath)) {
       try {
         const content = fs.readFileSync(filePath, 'utf8');
@@ -2058,23 +2280,14 @@ async function importEvidenceData(evidencePath, orderId) {
     }
   }
   
-  // 解析元数据获取merkle root
-  let merkleRoot = null;
-  if (evidenceFiles.metaJson) {
-    try {
-      const meta = JSON.parse(evidenceFiles.metaJson);
-      merkleRoot = meta.merkleRoot || null;
-    } catch (error) {
-      console.warn('解析meta.json失败:', error.message);
-    }
-  }
+  const merkleRoot = deriveMerkleRoot(evidenceFiles);
   
   // 创建证据记录
   const evidenceRecord = {
     id: evidenceId,
     orderId,
     evidenceType,
-    evidencePath: evidencePath,
+    evidencePath: normalizedPath,
     metaJson: evidenceFiles.metaJson || '{}',
     summaryJson: evidenceFiles.summaryJson || '{}',
     merkleRoot,
@@ -2095,10 +2308,14 @@ async function importEvidenceData(evidencePath, orderId) {
   insertEvidenceRecord(evidenceRecord);
   console.log(`证据导入成功: ${evidenceId}, 订单: ${orderId}, 类型: ${evidenceType}`);
   
-  return evidenceId;
+  return { id: evidenceId, alreadyImported: false, record: evidenceRecord };
 }
 
 async function submitEvidenceToChain(evidence) {
+  if (!SIMULATED_ONCHAIN_ENABLED) {
+    throw new Error('当前环境未启用模拟上链 (SIMULATED_ONCHAIN=false)');
+  }
+
   const onchainId = crypto.randomUUID();
   
   // 计算证据哈希
@@ -2123,6 +2340,7 @@ async function submitEvidenceToChain(evidence) {
   };
   
   insertEvidenceOnchainRecord(onchainRecord);
+  updateEvidenceStatus(evidence.id, 'onchain_pending');
   console.log(`证据上链成功: ${evidence.id}, 交易哈希: ${txHash}`);
   
   // 模拟交易确认（实际项目中需要监听区块链事件）
@@ -2133,6 +2351,19 @@ async function submitEvidenceToChain(evidence) {
   }, 5000);
   
   return onchainRecord;
+}
+
+async function ensureEvidenceOnchain(evidence) {
+  if (!evidence) {
+    throw new Error('证据不存在，无法上链');
+  }
+
+  const existingOnchain = getEvidenceOnchainByEvidenceId(evidence.id);
+  if (existingOnchain) {
+    return existingOnchain;
+  }
+
+  return submitEvidenceToChain(evidence);
 }
 
 // --- Error Handling ---

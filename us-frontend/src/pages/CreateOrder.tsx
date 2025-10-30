@@ -192,12 +192,7 @@ export function CreateOrderPage() {
               </p>
             )}
           </div>
-          <a 
-            href="/verify" 
-            className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm transition-colors"
-          >
-            去验证
-          </a>
+          {/* Verification link removed per request */}
         </div>
       </div>
       

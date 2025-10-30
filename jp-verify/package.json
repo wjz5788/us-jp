@@ -1,22 +1,16 @@
 {
-  "//": "==============================================================================",
-  "//": "验证服务配置文件 - JP Verify Package Configuration",
-  "//": "文件: package.json",
-  "//": "作者: LiqPass Team",
-  "//": "描述: LiqPass保险平台日本验证服务配置",
-  "//": "==============================================================================",
   "name": "jp-verify",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node src/server.js",           // 生产环境启动命令
-    "dev": "node --watch src/server.js"       // 开发环境启动命令（监听文件变化）
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
   },
   "dependencies": {
-    "axios": "^1.12.2",                       // HTTP客户端库
-    "cors": "^2.8.5",                         // 跨域资源共享中间件
-    "dotenv": "^16.4.5",                      // 环境变量加载工具
-    "express": "^4.21.2"                      // Web服务器框架
+    "axios": "^1.12.2",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2"
   }
 }

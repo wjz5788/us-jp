@@ -1,0 +1,10 @@
+{
+  "network": "base-sepolia",
+  "contractAddress": "0x2af5cE1fD7Bc381d993055897B96EdBccE49EBf4",
+  "deployer": "0x00195EcF4FF21aB985b13FC741Cdf276C71D88A1",
+  "usdcAddress": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  "permit2Address": "0x000000000022D473030F116dDEE9F6B43aC78BA3",
+  "treasuryAddress": "0x00195EcF4FF21aB985b13FC741Cdf276C71D88A1",
+  "deploymentTx": "0x5ccbdcae615c93164ae8a7ad3f0ba33e290ce41cd9450803ce32985b074cfb65",
+  "timestamp": "2025-10-25T14:40:27.348Z"
+}
